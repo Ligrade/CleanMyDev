@@ -3,7 +3,7 @@ import Foundation
 /// Repère les gros fichiers dans les dossiers personnels (jamais dans Library ni iCloud).
 enum LargeFileScanner {
     static let roots = ["~/Downloads", "~/Desktop", "~/Documents", "~/Movies", "~/Music", "~/Pictures", "~/Developer", "~/Projects"]
-    static let skipped: Set<String> = ["node_modules", ".git", "Library", ".Trash", "DerivedData", ".build",
+    static let skipped: Set<String> = ["node_modules", ".git", "Library", ".Trash", "DerivedData", ".build", "build.noindex",
                                        "Photos Library.photoslibrary", "Music Library.musiclibrary"]
 
     static func scan(home: String = Paths.home, threshold: Int64 = 300_000_000,

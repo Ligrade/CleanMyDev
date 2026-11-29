@@ -74,7 +74,7 @@ enum ProjectScanner {
     /// Dossiers jamais parcourus pendant la découverte.
     static let skippedDirectories: Set<String> = [
         "node_modules", ".git", "Library", ".build", "DerivedData", "Pods", ".venv", "venv", "target",
-        "dist", "build", ".next", "vendor", ".Trash", ".cache", "__pycache__", ".gradle", ".turbo",
+        "dist", "build", "build.noindex", ".next", "vendor", ".Trash", ".cache", "__pycache__", ".gradle", ".turbo",
         "Applications", "Photos Library.photoslibrary", ".npm", ".cargo", ".rustup",
         // Bibliothèques de jeux : jamais des projets, même avec un package.json.
         "steamapps", "SteamLibrary", "Steam", "Epic Games", "Backups.backupdb", "System", "Users",
@@ -92,6 +92,10 @@ enum ProjectScanner {
         var requiredInside: String? = nil
         /// Nom trop générique : n'est retenu que s'il est ignoré par git.
         var requiresGitIgnored: Bool = false
+        /// Autre façon de reconnaître le projet : un voisin qui finit par ce suffixe (ex. « .xcodeproj »).
+        var requiredSiblingSuffixes: [String] = []
+        /// Sortie de compilation : se recrée seule, donc sans risque dans un projet inactif.
+        var isBuildOutput: Bool = false
     }
 
     static let artifacts: [ArtifactSpec] = [
@@ -120,14 +124,27 @@ enum ProjectScanner {
         ArtifactSpec(name: ".expo", label: "Cache Expo", requiredSiblings: ["package.json"], lockfiles: ["package.json"], safety: .safe),
         ArtifactSpec(name: ".uv-cache", label: "Cache uv du projet", requiredSiblings: [], lockfiles: ["pyproject.toml", "uv.lock", "requirements.txt"], safety: .safe),
         ArtifactSpec(name: ".tox", label: "Environnements tox", requiredSiblings: [], lockfiles: ["tox.ini", "pyproject.toml"], safety: .safe),
-        ArtifactSpec(name: "build", label: "Dossier de build", requiredSiblings: ["project.yml", "build.gradle", "build.gradle.kts", "pubspec.yaml", "CMakeLists.txt", "Package.swift"], lockfiles: [], safety: .review, requiresGitIgnored: true),
-        ArtifactSpec(name: "dist", label: "Dossier dist", requiredSiblings: ["package.json", "pyproject.toml"], lockfiles: [], safety: .review, requiresGitIgnored: true),
-        ArtifactSpec(name: "out", label: "Export statique", requiredSiblings: ["next.config.js", "next.config.mjs", "next.config.ts"], lockfiles: [], safety: .review, requiresGitIgnored: true),
+        ArtifactSpec(name: "build", label: "Dossier de build", requiredSiblings: ["project.yml", "build.gradle", "build.gradle.kts", "pubspec.yaml", "CMakeLists.txt", "Package.swift"], lockfiles: [], safety: .review, requiresGitIgnored: true, isBuildOutput: true),
+        // Compilation Xcode avec -derivedDataPath build.noindex : contient des copies de l'app.
+        ArtifactSpec(name: "build.noindex", label: "Compilation Xcode (copies de l'app)", requiredSiblings: ["project.yml", "Package.swift"], lockfiles: [], safety: .review,
+                     requiredInside: "Build", requiresGitIgnored: true, requiredSiblingSuffixes: [".xcodeproj", ".xcworkspace"], isBuildOutput: true),
+        ArtifactSpec(name: "dist", label: "Dossier dist", requiredSiblings: ["package.json", "pyproject.toml"], lockfiles: [], safety: .review, requiresGitIgnored: true, isBuildOutput: true),
+        ArtifactSpec(name: "out", label: "Export statique", requiredSiblings: ["next.config.js", "next.config.mjs", "next.config.ts"], lockfiles: [], safety: .review, requiresGitIgnored: true, isBuildOutput: true),
         // .wrangler peut contenir les bases D1/KV locales : toujours à vérifier.
         ArtifactSpec(name: ".wrangler", label: "État local Wrangler (D1/KV locaux)", requiredSiblings: [], lockfiles: [], safety: .review),
     ]
 
     static let recentActivityDays: Double = 7
+    /// Au-delà, le projet est considéré comme inactif (abandonné ou terminé).
+    static let dormantDays: Double = 60
+
+    /// « 2 mois », « 1 an »… pour dire depuis quand un projet dort.
+    static func dormancy(since date: Date, now: Date = Date()) -> String {
+        let days = Int(now.timeIntervalSince(date) / 86_400)
+        if days >= 365 { let y = days / 365; return y > 1 ? "\(y) ans" : "1 an" }
+        let months = max(1, days / 30)
+        return "\(months) mois"
+    }
 
     static func scan(roots: [String] = allRoots, home: String = Paths.home, maxDepth: Int = 4,
                      progress: (@Sendable (String) -> Void)? = nil) async -> ProjectScanResult {
@@ -301,6 +318,7 @@ enum ProjectScanner {
         if let commit = git?.lastCommitDate, commit > (dirMtime ?? .distantPast) { dirMtime = commit }
         let lastActivity = dirMtime
         let isRecent = lastActivity.map { Date().timeIntervalSince($0) < recentActivityDays * 86_400 } ?? false
+        let dormantSince = lastActivity.flatMap { Date().timeIntervalSince($0) >= dormantDays * 86_400 ? $0 : nil }
 
         var items: [CleanupItem] = []
         for (artifactPath, spec) in found {
@@ -326,6 +344,14 @@ enum ProjectScanner {
             if isRecent && safety == .safe {
                 safety = .review
                 detailParts.append("projet actif ces \(Int(recentActivityDays)) derniers jours")
+            }
+            if let dormantSince {
+                detailParts.append("projet inactif depuis " + dormancy(since: dormantSince))
+                // Sortie de compilation ignorée par git d'un projet qui dort : elle se recrée à la prochaine compilation.
+                if spec.isBuildOutput && spec.requiresGitIgnored && safety == .review && hasLock
+                    && !(kind == .folder && Volumes.volumeName(for: path) != nil) {
+                    safety = .safe
+                }
             }
             var protectedReason: String?
             if case let .refused(reason) = guardrail.check(artifactPath) { protectedReason = reason }
@@ -353,7 +379,9 @@ enum ProjectScanner {
                 let full = dir + "/" + child
                 guard !Paths.isSymlink(full), Paths.isDirectory(full) else { continue }
                 if let spec = specs[child] {
-                    let siblingsOK = spec.requiredSiblings.isEmpty || spec.requiredSiblings.contains { childSet.contains($0) }
+                    let siblingsOK = (spec.requiredSiblings.isEmpty && spec.requiredSiblingSuffixes.isEmpty)
+                        || spec.requiredSiblings.contains { childSet.contains($0) }
+                        || children.contains { name in spec.requiredSiblingSuffixes.contains { name.hasSuffix($0) } }
                     let insideOK = spec.requiredInside.map { Paths.lexists(full + "/" + $0) } ?? true
                     if siblingsOK && insideOK {
                         result.append((full, spec))

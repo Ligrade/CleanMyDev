@@ -648,3 +648,46 @@ final class ICloudScannerTests: XCTestCase {
         XCTAssertThrowsError(try ICloudScanner.move(ICloudFile(path: target, size: 2_000, modified: nil), to: f.home, home: f.home))
     }
 }
+
+final class BuildNoindexTests: XCTestCase {
+    /// Projet XcodeGen avec build.noindex ignoré par git, daté de `daysAgo`.
+    private func makeProject(_ f: Fixture, name: String, daysAgo: Double, ignored: Bool = true) throws -> String {
+        let rel = "Documents/" + name
+        f.write(rel + "/project.yml")
+        try (ignored ? "build.noindex/\n" : "notes/\n").write(toFile: f.home + "/" + rel + "/.gitignore", atomically: true, encoding: .utf8)
+        f.git(["init", "-q"], in: rel)
+        f.git(["add", "."], in: rel)
+        let date = "@\(Int(Date().timeIntervalSince1970 - daysAgo * 86_400)) +0000"
+        Shell.run("/usr/bin/env", ["GIT_AUTHOR_DATE=" + date, "GIT_COMMITTER_DATE=" + date, GitInspector.gitPath,
+                                   "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+                                   "commit", "-qm", "init"], currentDirectory: f.home + "/" + rel)
+        f.write(rel + "/build.noindex/Build/Products/Release/App.app/Contents/MacOS/App", bytes: 2_000_000)
+        let old = Date(timeIntervalSinceNow: -daysAgo * 86_400)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: f.home + "/" + rel)
+        return f.home + "/" + rel
+    }
+
+    func testActiveProjectBuildIsFoundButToReview() throws {
+        let f = try Fixture()
+        let path = try makeProject(f, name: "App", daysAgo: 2)
+        let items = ProjectScanner.analyse(projectAt: path, home: f.home)?.items ?? []
+        let build = try XCTUnwrap(items.first { $0.title == "build.noindex" })
+        XCTAssertEqual(build.safety, .review)
+        XCTAssertEqual(build.method, .trash)
+    }
+
+    func testDormantProjectBuildIsSafe() throws {
+        let f = try Fixture()
+        let path = try makeProject(f, name: "Vieux", daysAgo: 180)
+        let build = try XCTUnwrap(ProjectScanner.analyse(projectAt: path, home: f.home)?.items.first { $0.title == "build.noindex" })
+        XCTAssertEqual(build.safety, .safe)
+        XCTAssertTrue(build.detail.contains("inactif depuis 6 mois"), build.detail)
+    }
+
+    func testNotIgnoredByGitIsNeverProposed() throws {
+        let f = try Fixture()
+        let path = try makeProject(f, name: "Suivi", daysAgo: 180, ignored: false)
+        let items = ProjectScanner.analyse(projectAt: path, home: f.home)?.items ?? []
+        XCTAssertFalse(items.contains { $0.title == "build.noindex" })
+    }
+}
