@@ -9,7 +9,7 @@
   Caches, dépendances, worktrees, données des outils d'IA : récupérez de l'espace sans casser un projet.
 </p>
 
-<p align="center">macOS 26+ · SwiftUI · version 0.1.6 · by Ligrade</p>
+<p align="center">macOS 26+ · SwiftUI · version 0.1.7 · by Ligrade</p>
 
 ---
 

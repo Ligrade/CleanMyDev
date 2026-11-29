@@ -432,10 +432,17 @@ final class AppModel {
     /// Relance l'analyse au démarrage selon le réglage choisi.
     func scanOnLaunchIfNeeded() {
         guard ScanReport.outputDirectory == nil, !isScanning else { return }
+        // Après une mise à jour, l'analyse enregistrée vient de l'ancienne version : on la refait.
+        let defaults = UserDefaults.standard
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+        let previous = defaults.string(forKey: "pref.lastLaunchVersion")
+        defaults.set(version, forKey: "pref.lastLaunchVersion")
+        let updated = previous != version // sans valeur : version antérieure à ce réglage
         switch Preferences.shared.launchScan {
         case .keep: return
         case .always: scanAll()
         case .ifOld:
+            if updated, lastScanDate != nil { scanAll(); return }
             if let date = lastScanDate, Date().timeIntervalSince(date) < 86_400 { return }
             if lastScanDate != nil { scanAll() }
         }
