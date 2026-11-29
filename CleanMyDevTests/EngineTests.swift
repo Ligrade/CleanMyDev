@@ -612,3 +612,39 @@ final class InstalledScannerTests: XCTestCase {
         XCTAssertFalse(AppSettings.isIgnored(["/Users/x/Movies"], in: []))
     }
 }
+
+final class ICloudScannerTests: XCTestCase {
+    private let drive = "Library/Mobile Documents/com~apple~CloudDocs"
+
+    func testListsBiggestDownloadedFilesFirst() throws {
+        let f = try Fixture()
+        f.write(drive + "/Films/gros.mov", bytes: 300_000)
+        f.write(drive + "/moyen.zip", bytes: 120_000)
+        f.write(drive + "/petit.txt", bytes: 1_000)
+        f.write(drive + "/.Trash/jete.mov", bytes: 500_000)
+        let files = ICloudScanner.scan(home: f.home, threshold: 100_000)
+        XCTAssertEqual(files.map(\.name), ["gros.mov", "moyen.zip"])
+        XCTAssertEqual(ICloudScanner.scan(home: f.home, threshold: 100_000, limit: 1).map(\.name), ["gros.mov"])
+    }
+
+    func testRefusesDestinationsInsideICloud() throws {
+        let f = try Fixture()
+        f.mkdir(drive + "/Dossier")
+        XCTAssertNotNil(ICloudScanner.destinationProblem(f.home + "/" + drive + "/Dossier", home: f.home))
+        XCTAssertNotNil(ICloudScanner.destinationProblem(f.home + "/nulle-part", home: f.home))
+        XCTAssertNil(ICloudScanner.destinationProblem(f.outside, home: f.home))
+    }
+
+    func testMoveNeverOverwrites() throws {
+        let f = try Fixture()
+        f.write(drive + "/clip.mov", bytes: 2_000)
+        f.write("clip.mov", bytes: 10, in: f.outside)
+        let source = f.home + "/" + drive + "/clip.mov"
+        let target = try ICloudScanner.move(ICloudFile(path: source, size: 2_000, modified: nil), to: f.outside, home: f.home)
+        XCTAssertEqual(target, f.outside + "/clip 2.mov")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: f.outside + "/clip.mov"))
+        // Un fichier hors d'iCloud Drive n'est jamais déplacé.
+        XCTAssertThrowsError(try ICloudScanner.move(ICloudFile(path: target, size: 2_000, modified: nil), to: f.home, home: f.home))
+    }
+}

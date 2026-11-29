@@ -39,6 +39,14 @@ struct CategoryInfo {
     let what: String
     let nature: Nature
     let ifCleaned: String
+    var actionTitle = "Si vous nettoyez"
+
+    /// Fiche de l'écran iCloud Drive.
+    static let icloud = CategoryInfo(
+        what: "Vos fichiers iCloud Drive téléchargés sur ce Mac. Ils comptent dans votre forfait iCloud et, tant qu'ils sont téléchargés, dans l'espace du Mac. Ceux restés dans le cloud ne sont pas listés : rien n'est téléchargé pour l'analyse.",
+        nature: .personal,
+        ifCleaned: "Le fichier quitte iCloud : il libère votre forfait, mais vos autres appareils (iPhone, iPad, autres Mac) ne l'ont plus. Vers un SSD, il libère aussi le Mac, et n'est lisible que quand le SSD est branché. Rien n'est supprimé.",
+        actionTitle: "Si vous le déplacez")
 }
 
 extension CleanupCategory {

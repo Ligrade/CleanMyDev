@@ -77,6 +77,8 @@ final class Preferences {
     var launchScan: LaunchScan { didSet { save(launchScan.rawValue, "launchScan") } }
     var showsSidebarSizes: Bool { didSet { save(showsSidebarSizes, "showsSidebarSizes") } }
     var preselectsSafe: Bool { didSet { save(preselectsSafe, "preselectsSafe") } }
+    /// Lister les plus gros fichiers d'iCloud Drive (désactivé par défaut).
+    var scansICloud: Bool { didSet { save(scansICloud, "scansICloud") } }
 
     private let defaults = UserDefaults.standard
     private static let prefix = "pref."
@@ -91,6 +93,7 @@ final class Preferences {
         launchScan = string("launchScan").flatMap(LaunchScan.init) ?? .keep
         showsSidebarSizes = bool("showsSidebarSizes", true)
         preselectsSafe = bool("preselectsSafe", true)
+        scansICloud = bool("scansICloud", false)
     }
 
     private func save(_ value: Any, _ key: String) {

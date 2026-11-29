@@ -63,6 +63,18 @@ enum ScanReport {
             }
             try? lines.joined(separator: "\n").write(toFile: directory + "/rapport.txt", atomically: true, encoding: .utf8)
 
+            // iCloud Drive : liste en lecture seule (aucun déplacement en mode captures), réglage remis ensuite.
+            let scansICloud = Preferences.shared.scansICloud
+            Preferences.shared.scansICloud = true
+            model.scanICloud()
+            try? await Task.sleep(for: .milliseconds(300))
+            while model.isScanningICloud { try? await Task.sleep(for: .milliseconds(200)) }
+            model.destination = .icloud
+            await snapshot(model: model, to: directory + "/23-icloud.png")
+            model.destination = .overview
+            await snapshot(model: model, to: directory + "/24-vue-ensemble-icloud.png")
+            await snapshot(AnyView(CategoryInfoCard(info: .icloud).background(.background)), size: NSSize(width: 320, height: 320), to: directory + "/25-fiche-icloud.png")
+            Preferences.shared.scansICloud = scansICloud
             let shots: [(String, SidebarDestination)] = [
                 ("1-vue-ensemble", .overview), ("2-projets", .category(.projects)), ("3-ia-claude", .category(.aiTools)),
                 ("4-xcode", .category(.xcode)), ("5-caches-dev", .category(.devCaches)), ("6-restes-apps", .category(.orphans)),

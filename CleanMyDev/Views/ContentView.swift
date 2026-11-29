@@ -19,6 +19,7 @@ struct ContentView: View {
                 case let .category(category): CategoryView(category: category)
                 case .apps: AppsView()
                 case .running: RunningView()
+                case .icloud: ICloudView()
                 case .history: HistoryView()
                 }
             }
@@ -80,7 +81,9 @@ struct ContentView: View {
 
     /// Le bac reste au même endroit dès qu'il y a quelque chose à montrer.
     private var showsCartBar: Bool {
-        model.phase != .idle || !model.cart.isEmpty || model.isCleaning
+        // iCloud Drive déplace, il ne nettoie pas : sa propre barre remplace le bac.
+        if model.destination == .icloud { return false }
+        return model.phase != .idle || !model.cart.isEmpty || model.isCleaning
     }
 }
 
@@ -119,6 +122,24 @@ struct SidebarView: View {
                 row(.orphans)
                 row(.systemJunk)
                 row(.largeFiles)
+                if Preferences.shared.scansICloud {
+                    HStack {
+                        Label {
+                            Text("iCloud Drive")
+                        } icon: {
+                            Image(systemName: "icloud").foregroundStyle(Theme.accent)
+                        }
+                        Spacer()
+                        if model.isScanningICloud {
+                            ProgressView().controlSize(.mini)
+                        } else if Preferences.shared.showsSidebarSizes, !model.icloudFiles.isEmpty {
+                            Text(model.icloudFiles.reduce(Int64(0)) { $0 + $1.size }.formattedBytes)
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .tag(SidebarDestination.icloud)
+                }
             }
             Section("Suivi") {
                 HStack {
@@ -160,7 +181,7 @@ struct SidebarView: View {
         }
     }
 
-    private static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.4"
+    private static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.5"
 
     private func diskRow(name: String, symbol: String, available: Int64, used: Int64, total: Int64,
                          tint: Color, dimmed: Bool = false) -> some View {

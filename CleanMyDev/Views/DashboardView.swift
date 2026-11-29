@@ -141,6 +141,8 @@ struct DashboardView: View {
                          enabled: volume.isEnabled, tint: Theme.accent2,
                          onToggle: { model.setVolume(volume, enabled: $0) })
             }
+            BlockDivider()
+            ICloudLine()
             if let trash = model.trashSize, trash > 0 {
                 BlockDivider()
                 HStack(spacing: Theme.Space.m) {
@@ -266,6 +268,46 @@ private struct DiskLine: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .opacity(enabled ? 1 : 0.8)
+    }
+}
+
+/// iCloud Drive dans le bloc des disques : interrupteur et accès à la liste.
+private struct ICloudLine: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let enabled = Preferences.shared.scansICloud
+        HStack(spacing: Theme.Space.m) {
+            Image(systemName: "icloud").font(.system(size: 17)).foregroundStyle(Theme.accent).frame(width: 22)
+                .opacity(enabled ? 1 : 0.6)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("iCloud Drive").font(.headline).opacity(enabled ? 1 : 0.6)
+                Group {
+                    if !enabled {
+                        Text("Non analysé · activez l'interrupteur pour voir ses gros fichiers")
+                    } else if model.isScanningICloud {
+                        Text("Lecture en cours…")
+                    } else if model.icloudFiles.isEmpty {
+                        Text("Aucun gros fichier téléchargé")
+                    } else {
+                        Text("\(model.icloudFiles.reduce(Int64(0)) { $0 + $1.size }.formattedBytes) en gros fichiers, à ranger ailleurs")
+                    }
+                }
+                .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if enabled && !model.icloudFiles.isEmpty {
+                Button("Voir") { model.destination = .icloud }.buttonStyle(.link)
+            }
+            Toggle(isOn: Binding(get: { enabled }, set: { model.setScansICloud($0) })) {
+                Text("Analyser").font(.caption).foregroundStyle(.secondary)
+            }
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .help(enabled ? "Ne plus lister iCloud Drive" : "Lister aussi les gros fichiers d'iCloud Drive")
+        }
+        .padding(.horizontal, Theme.Space.l)
+        .padding(.vertical, Theme.Space.m)
     }
 }
 

@@ -137,6 +137,8 @@ struct ScreenHeader<Trailing: View>: View {
     let subtitle: String
     var category: CleanupCategory?
     var symbol: String?
+    /// Fiche « i » d'un écran qui n'est pas une catégorie.
+    var info: CategoryInfo?
     @ViewBuilder var trailing: () -> Trailing
 
     var body: some View {
@@ -153,7 +155,11 @@ struct ScreenHeader<Trailing: View>: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(title).font(.title2.weight(.semibold))
-                    if let category { CategoryInfoButton(category: category) }
+                    if let category {
+                        CategoryInfoButton(info: category.info, title: category.title)
+                    } else if let info {
+                        CategoryInfoButton(info: info, title: title)
+                    }
                 }
                 Text(subtitle).font(.callout).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -168,7 +174,8 @@ struct ScreenHeader<Trailing: View>: View {
 
 /// Petit « i » à côté du titre : ce que ces fichiers font sur le Mac, purement informatif.
 struct CategoryInfoButton: View {
-    let category: CleanupCategory
+    let info: CategoryInfo
+    let title: String
     @State private var shown = false
 
     var body: some View {
@@ -180,18 +187,20 @@ struct CategoryInfoButton: View {
         }
         .buttonStyle(.plain)
         .help("À quoi servent ces fichiers ?")
-        .accessibilityLabel("À propos de \(category.title)")
+        .accessibilityLabel("À propos de \(title)")
         .popover(isPresented: $shown, arrowEdge: .bottom) {
-            CategoryInfoCard(category: category)
+            CategoryInfoCard(info: info)
         }
     }
 }
 
 struct CategoryInfoCard: View {
-    let category: CleanupCategory
+    let info: CategoryInfo
+
+    init(info: CategoryInfo) { self.info = info }
+    init(category: CleanupCategory) { self.info = category.info }
 
     var body: some View {
-        let info = category.info
         VStack(alignment: .leading, spacing: Theme.Space.m) {
             HStack(spacing: 6) {
                 Circle().fill(info.nature.color).frame(width: 7, height: 7)
@@ -199,7 +208,7 @@ struct CategoryInfoCard: View {
                 Text("· " + info.nature.hint).font(.caption).foregroundStyle(.secondary)
             }
             section("Sur votre Mac", info.what)
-            section("Si vous nettoyez", info.ifCleaned)
+            section(info.actionTitle, info.ifCleaned)
         }
         .padding(Theme.Space.l)
         .frame(width: 320, alignment: .leading)

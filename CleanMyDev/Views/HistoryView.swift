@@ -338,6 +338,16 @@ private struct StorageSettings: View {
             }
 
             Section {
+                Toggle(isOn: Binding(get: { Preferences.shared.scansICloud }, set: { model.setScansICloud($0) })) {
+                    Label("Lister les gros fichiers d'iCloud Drive", systemImage: "icloud")
+                }
+            } header: {
+                Text("iCloud Drive")
+            } footer: {
+                Text("Montre les fichiers iCloud Drive de plus de 100 Mo téléchargés sur ce Mac, pour les ranger sur le Mac ou sur un SSD. Rien n'est téléchargé ni supprimé ; un fichier déplacé quitte iCloud et vos autres appareils.")
+            }
+
+            Section {
                 if ignored.isEmpty {
                     Text("Aucun dossier ignoré.").foregroundStyle(.secondary)
                 }

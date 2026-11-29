@@ -9,6 +9,7 @@ enum SidebarDestination: Hashable {
     case category(CleanupCategory)
     case apps
     case running
+    case icloud
     case history
 }
 
@@ -72,6 +73,13 @@ final class AppModel {
         var detail: String?
         var isWarning = false
     }
+
+    /// Plus gros fichiers d'iCloud Drive présents sur ce Mac (si l'option est activée).
+    private(set) var icloudFiles: [ICloudFile] = []
+    private(set) var isScanningICloud = false
+    private(set) var icloudScannedAt: Date?
+    /// Fichiers iCloud en cours de déplacement.
+    private(set) var movingICloudIDs: Set<String> = []
 
     private var scanTask: Task<Void, Never>?
     private var scanCancelled = false
@@ -307,6 +315,7 @@ final class AppModel {
         scanningCategories = Set(CleanupCategory.allCases)
         refreshSystemInfo()
         scannedVolumeKeys = Set(volumes.filter(\.isEnabled).map(\.key))
+        if Preferences.shared.scansICloud { scanICloud() }
 
         let report: @Sendable (String) -> Void = { [weak self] text in
             Task { @MainActor in self?.progressText = text }
@@ -575,6 +584,70 @@ final class AppModel {
             try? await Task.sleep(for: .seconds(toast.isWarning ? 3.5 : 1.8))
             // Une pastille plus récente reste affichée.
             if self?.toast?.id == id { self?.toast = nil }
+        }
+    }
+
+    // MARK: iCloud Drive
+
+    func setScansICloud(_ enabled: Bool) {
+        Preferences.shared.scansICloud = enabled
+        if enabled {
+            scanICloud()
+        } else {
+            icloudFiles = []
+            icloudScannedAt = nil
+            if destination == .icloud { destination = .overview }
+        }
+    }
+
+    func scanICloud() {
+        guard !isScanningICloud else { return }
+        isScanningICloud = true
+        Task { [weak self] in
+            let files = await Task.detached(priority: .utility) { ICloudScanner.scan() }.value
+            guard let self else { return }
+            self.isScanningICloud = false
+            guard Preferences.shared.scansICloud else { return }
+            self.icloudFiles = files
+            self.icloudScannedAt = Date()
+        }
+    }
+
+    /// Sort ces fichiers d'iCloud Drive vers `directory` (dossier du Mac ou d'un SSD).
+    func moveICloud(_ files: [ICloudFile], to directory: String) {
+        // Garde-fou : jamais pendant le mode captures.
+        guard ScanReport.outputDirectory == nil else { return }
+        let files = files.filter { !movingICloudIDs.contains($0.id) }
+        guard !files.isEmpty else { return }
+        movingICloudIDs.formUnion(files.map(\.id))
+        Task { [weak self] in
+            let results = await Task.detached(priority: .userInitiated) { () -> [(ICloudFile, String?)] in
+                files.map { file in
+                    do {
+                        try ICloudScanner.move(file, to: directory)
+                        return (file, nil)
+                    } catch {
+                        return (file, error.localizedDescription)
+                    }
+                }
+            }.value
+            guard let self else { return }
+            let moved = results.filter { $0.1 == nil }.map(\.0)
+            let failed = results.compactMap { $0.1 }
+            self.movingICloudIDs.subtract(files.map(\.id))
+            self.icloudFiles.removeAll { file in moved.contains { $0.id == file.id } }
+            self.volumes = Volumes.mounted()
+            self.refreshSystemInfo()
+            let place = Volumes.volumeName(for: directory).map { "sur « \($0) »" } ?? "sur ce Mac"
+            if failed.isEmpty {
+                self.showToast(Toast(symbol: "checkmark.circle.fill",
+                                     title: moved.reduce(Int64(0)) { $0 + $1.size }.formattedBytes + " sortis d'iCloud",
+                                     detail: "Rangés " + place))
+            } else {
+                self.showToast(Toast(symbol: "exclamationmark.circle.fill",
+                                     title: moved.isEmpty ? "Rien n'a bougé" : plural(moved.count, "fichier déplacé", "fichiers déplacés"),
+                                     detail: failed.first, isWarning: true))
+            }
         }
     }
 
