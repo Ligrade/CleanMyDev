@@ -1,0 +1,345 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Désinstaller une app du disque interne avec tout ce qu'elle a laissé (préférences, caches, conteneurs…).
+struct AppsView: View {
+    @Environment(AppModel.self) private var model
+    @State private var dropTargeted = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            appList
+                .frame(minWidth: 230, idealWidth: 290, maxWidth: 320)
+            Divider()
+            detail
+                .frame(minWidth: 440, maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(.background)
+        .navigationTitle("Applications")
+        .task { model.uninstaller.loadIfNeeded() }
+        .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
+            guard let provider = providers.first else { return false }
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                guard let url else { return }
+                Task { @MainActor in model.uninstaller.handleDrop(url) }
+            }
+            return true
+        }
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(Theme.accent, style: StrokeStyle(lineWidth: 3, dash: [10, 6]))
+                    .background(Theme.accent.opacity(0.06), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(Label("Déposez une app pour trouver ses fichiers", systemImage: "arrow.down.app")
+                        .font(.title3.weight(.semibold)))
+                    .padding(12)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    // MARK: Liste
+
+    private var appList: some View {
+        @Bindable var u = model.uninstaller
+        return VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Rechercher une app", text: $u.search).textFieldStyle(.plain)
+                Picker("Tri", selection: $u.sort) {
+                    ForEach(UninstallerModel.SortOrder.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(width: 112)
+            }
+            .padding(Theme.Space.s + 2)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding(Theme.Space.m)
+
+            if u.isLoading && u.apps.isEmpty {
+                Spacer()
+                ProgressView("Recherche des applications…")
+                Spacer()
+            } else {
+                List(selection: Binding(get: { u.selectedPath }, set: { u.select($0) })) {
+                    ForEach(u.visibleApps) { app in
+                        AppRow(app: app, inCart: model.uninstallJobs[app.path] != nil).tag(app.path)
+                    }
+                }
+                .listStyle(.inset)
+            }
+            if let error = u.dropError {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(.orange)
+                    .padding(10)
+            }
+            Text("\(plural(u.apps.count, "app")) sur le disque interne · glissez une app ici")
+                .font(.caption).foregroundStyle(.tertiary)
+                .padding(.top, Theme.Space.s)
+                .padding(.bottom, Theme.Space.m)
+        }
+    }
+
+    // MARK: Détail
+
+    @ViewBuilder
+    private var detail: some View {
+        let u = model.uninstaller
+        if let app = u.selectedApp {
+            AppDetail(app: app)
+        } else {
+            VStack(spacing: 14) {
+                Image(systemName: "app.badge.checkmark")
+                    .font(.system(size: 44, weight: .light))
+                    .foregroundStyle(Theme.accent)
+                Text("Désinstaller proprement").font(.title2.weight(.semibold))
+                Text("Choisissez une app ou glissez-la ici. BoostMyMac retrouve ses préférences, caches, conteneurs et agents de lancement sur le disque interne. Mettez-la dans le bac : l'app et toutes ses traces partent ensemble.")
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: 420)
+            }
+            .padding(40)
+        }
+    }
+}
+
+private struct AppRow: View {
+    let app: InstalledApp
+    var inCart = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(nsImage: NSWorkspace.shared.icon(forFile: app.path))
+                .resizable().frame(width: 30, height: 30)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(app.name).lineLimit(1)
+                Text(app.lastUsed.map { "Ouverte " + $0.relativeFrench } ?? app.bundleID)
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            if inCart {
+                Image(systemName: "tray.full.fill").font(.caption).foregroundStyle(Theme.accent).help("Dans le bac")
+            }
+            if let size = app.size {
+                Text(size.formattedBytes).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            } else {
+                ProgressView().controlSize(.mini)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+private struct AppDetail: View {
+    @Environment(AppModel.self) private var model
+    let app: InstalledApp
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    header
+                    contents
+                }
+                .padding(28)
+            }
+            Divider()
+            footer
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 18) {
+            Image(nsImage: NSWorkspace.shared.icon(forFile: app.path))
+                .resizable().frame(width: 76, height: 76)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(app.name).font(.title.weight(.semibold))
+                Text([app.version.map { "Version \($0)" }, app.bundleID].compactMap { $0 }.joined(separator: " · "))
+                    .font(.callout).foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    if app.isAppStore {
+                        Label("App Store", systemImage: "bag").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let last = app.lastUsed {
+                        Label("Ouverte " + last.relativeFrench, systemImage: "clock").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Button("Afficher dans le Finder") { model.reveal(path: app.path) }
+                        .buttonStyle(.link).font(.caption)
+                }
+            }
+            Spacer()
+        }
+    }
+
+    /// Tout ce qui peut partir : l'app d'abord, puis chaque famille de fichiers qu'elle a laissés.
+    private var contents: some View {
+        let u = model.uninstaller
+        let groups = Dictionary(grouping: u.leftovers, by: \.group)
+            .sorted { $0.value.reduce(0) { $0 + $1.size } > $1.value.reduce(0) { $0 + $1.size } }
+        let total = (app.size ?? 0) + u.leftovers.reduce(0) { $0 + $1.size }
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Tout ce que \(app.name) occupe").font(.headline)
+                    Text(u.isSearchingLeftovers ? "Recherche des fichiers laissés…"
+                         : "\(plural(u.leftovers.count + 1, "élément")) · \(total.formattedBytes)")
+                        .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if !u.isSearchingLeftovers {
+                    Button(u.everythingSelected ? "Tout décocher" : "Tout cocher") {
+                        u.selectEverything(!u.everythingSelected)
+                    }
+                    .buttonStyle(.link)
+                }
+            }
+
+            section("Application") { AppBundleRow(app: app) }
+
+            if u.isSearchingLeftovers {
+                HStack(spacing: Theme.Space.s) {
+                    ProgressView().controlSize(.small)
+                    Text("Recherche des préférences, caches et conteneurs…").foregroundStyle(.secondary)
+                }
+                .padding(.top, Theme.Space.xs)
+            } else if u.leftovers.isEmpty {
+                Label("Aucun autre fichier trouvé : l'app ne laisse rien d'autre sur le disque interne.",
+                      systemImage: "checkmark.seal")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else {
+                ForEach(groups, id: \.key) { group, items in
+                    section(group) {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                            if index > 0 { BlockDivider(leading: 40) }
+                            LeftoverRow(item: item)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        let body = content()
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            GroupedBlock { body }
+        }
+    }
+
+    /// Ce que fera le bac, en une phrase.
+    private var summary: String {
+        let u = model.uninstaller
+        let files = u.selectedLeftovers.count
+        switch (u.removeApp, files) {
+        case (true, _) where u.everythingSelected && files > 0: return "Désinstallation complète"
+        case (true, 0): return "L'app seule"
+        case (true, _): return "L'app et " + plural(files, "fichier")
+        case (false, 0): return "Rien de coché"
+        case (false, _): return plural(files, "fichier") + ", l'app reste"
+        }
+    }
+
+    private var footer: some View {
+        @Bindable var u = model.uninstaller
+        let blocking = u.blockingAppName(running: model.runningApps)
+        let count = u.selectedLeftovers.count + (u.removeApp ? 1 : 0)
+        return VStack(alignment: .leading, spacing: Theme.Space.s) {
+            if let blocking {
+                Label("Quittez \(blocking) avant le nettoyage, sinon ses fichiers seront ignorés.",
+                      systemImage: "exclamationmark.circle")
+                    .font(.callout)
+                    .foregroundStyle(.orange)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(summary).font(.headline)
+                        .foregroundStyle(u.removeApp ? .primary : .secondary)
+                    Text("\(u.totalToFree.formattedBytes) · \(plural(count, "élément"))")
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                .lineLimit(1)
+                Spacer(minLength: Theme.Space.s)
+                Button {
+                    u.toggleCart()
+                } label: {
+                    Label(u.isInCart ? "Retirer du bac" : "Mettre dans le bac",
+                          systemImage: u.isInCart ? "tray.and.arrow.up" : "tray.and.arrow.down")
+                        .lineLimit(1)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .fixedSize()
+                .disabled(u.isSearchingLeftovers || (!u.isInCart && count == 0))
+                .help(u.isInCart ? "Les cases cochées mettent le bac à jour" : "Le nettoyage se lance depuis le bac, en bas de la fenêtre")
+            }
+        }
+        .padding(.horizontal, Theme.Space.xl)
+        .padding(.vertical, Theme.Space.m)
+    }
+}
+
+/// L'application elle-même, première ligne de ce qui part.
+private struct AppBundleRow: View {
+    @Environment(AppModel.self) private var model
+    let app: InstalledApp
+
+    var body: some View {
+        @Bindable var u = model.uninstaller
+        HStack(spacing: 10) {
+            Toggle(isOn: $u.removeApp) { EmptyView() }
+                .toggleStyle(.checkbox)
+            Image(nsImage: NSWorkspace.shared.icon(forFile: app.path))
+                .resizable().frame(width: 22, height: 22)
+            VStack(alignment: .leading, spacing: 2) {
+                Text((app.path as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle)
+                Text(u.removeApp ? "L'application elle-même" : "Conservée : seuls ses fichiers partiront")
+                    .font(.caption).foregroundStyle(u.removeApp ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
+                Text(Paths.abbreviate(app.path)).font(.caption2.monospaced()).foregroundStyle(.tertiary)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            Spacer()
+            if let size = app.size {
+                Text(size.formattedBytes).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+            } else {
+                ProgressView().controlSize(.mini)
+            }
+            Button { model.reveal(path: app.path) } label: { Image(systemName: "arrow.up.forward.app") }
+                .buttonStyle(.borderless).help("Afficher dans le Finder")
+        }
+        .padding(.horizontal, Theme.Space.m)
+        .padding(.vertical, Theme.Space.s + 2)
+    }
+}
+
+private struct LeftoverRow: View {
+    @Environment(AppModel.self) private var model
+    let item: CleanupItem
+
+    var body: some View {
+        let u = model.uninstaller
+        HStack(spacing: 10) {
+            Toggle(isOn: Binding(get: { u.leftoverSelection.contains(item.id) }, set: { _ in u.toggle(item) })) { EmptyView() }
+                .toggleStyle(.checkbox)
+                .disabled(!item.isSelectable)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(item.title).lineLimit(1).truncationMode(.middle)
+                    RiskTag(safety: item.safety)
+                }
+                Text(item.protectedReason ?? item.detail)
+                    .font(.caption).foregroundStyle(item.protectedReason == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
+                Text(Paths.abbreviate(item.path ?? "")).font(.caption2.monospaced()).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+            }
+            Spacer()
+            Text(item.size.formattedBytes).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+            Button { model.reveal(item) } label: { Image(systemName: "arrow.up.forward.app") }
+                .buttonStyle(.borderless).help("Afficher dans le Finder")
+        }
+        .padding(.horizontal, Theme.Space.m)
+        .padding(.vertical, Theme.Space.s + 2)
+    }
+}

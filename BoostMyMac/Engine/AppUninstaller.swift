@@ -1,0 +1,266 @@
+import AppKit
+import Foundation
+
+/// Une app installée sur le disque interne, candidate à la désinstallation.
+struct InstalledApp: Identifiable, Sendable, Hashable {
+    var path: String
+    var name: String
+    var bundleID: String
+    var version: String?
+    var executable: String?
+    var teamID: String?
+    /// Identifiants des apps et services embarqués (helpers, extensions…).
+    var embeddedBundleIDs: [String]
+    var isAppStore: Bool
+    var size: Int64?
+    var lastUsed: Date?
+
+    var id: String { path }
+    var allBundleIDs: [String] { [bundleID] + embeddedBundleIDs }
+}
+
+/// Désinstallation façon Pearcleaner : l'app et tous les fichiers qu'elle a laissés dans ~/Library.
+/// Limité au disque interne : apps de /Applications et ~/Applications, restes dans la bibliothèque du Mac.
+enum AppUninstaller {
+    // MARK: Liste des apps
+
+    static func appRoots(home: String = Paths.home) -> [String] {
+        Paths.isOverridden ? [home + "/Applications"] : ["/Applications", home + "/Applications"]
+    }
+
+    static func listApps(home: String = Paths.home) -> [InstalledApp] {
+        var apps: [InstalledApp] = []
+        var seen = Set<String>()
+        let fm = FileManager.default
+        func visit(_ dir: String, depth: Int) {
+            guard let children = try? fm.contentsOfDirectory(atPath: dir) else { return }
+            for child in children where !child.hasPrefix(".") {
+                let full = dir + "/" + child
+                if Paths.isSymlink(full) || !Paths.isDirectory(full) { continue }
+                if child.hasSuffix(".app") {
+                    if let app = inspect(full, home: home), seen.insert(app.path).inserted { apps.append(app) }
+                } else if depth < 1 {
+                    visit(full, depth: depth + 1) // ex. /Applications/Utilities, dossiers d'éditeurs
+                }
+            }
+        }
+        for root in appRoots(home: home) { visit(root, depth: 0) }
+        return apps.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// Lit les informations d'une app. Nil si elle ne peut pas être désinstallée ici.
+    static func inspect(_ path: String, home: String = Paths.home) -> InstalledApp? {
+        guard case .allowed = checkBundle(path, home: home), let bundle = Bundle(path: path),
+              let id = bundle.bundleIdentifier else { return nil }
+        let info = bundle.infoDictionary ?? [:]
+        let name = (info["CFBundleDisplayName"] as? String) ?? (info["CFBundleName"] as? String)
+            ?? ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+        var embedded = Set<String>()
+        let fm = FileManager.default
+        for sub in ["Contents/Library/LoginItems", "Contents/Library/LaunchServices", "Contents/Helpers",
+                    "Contents/PlugIns", "Contents/Library/SystemExtensions", "Contents/Frameworks", "Contents/XPCServices"] {
+            for e in (try? fm.contentsOfDirectory(atPath: path + "/" + sub)) ?? [] {
+                guard e.hasSuffix(".app") || e.hasSuffix(".appex") || e.hasSuffix(".xpc") || e.hasSuffix(".systemextension") else { continue }
+                if let sid = Bundle(path: path + "/" + sub + "/" + e)?.bundleIdentifier, sid.lowercased() != id.lowercased() {
+                    embedded.insert(sid)
+                }
+            }
+        }
+        let lastUsed = (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.contentAccessDateKey]))?.contentAccessDate
+        return InstalledApp(path: path, name: name, bundleID: id,
+                            version: info["CFBundleShortVersionString"] as? String,
+                            executable: info["CFBundleExecutable"] as? String,
+                            teamID: teamIdentifier(of: path), embeddedBundleIDs: embedded.sorted(),
+                            isAppStore: Paths.lexists(path + "/Contents/_MASReceipt/receipt"),
+                            size: nil, lastUsed: lastUsed)
+    }
+
+    /// Garde-fou propre aux apps : une vraie .app du disque interne, hors système, ni Apple, ni BoostMyMac.
+    static func checkBundle(_ rawPath: String, home: String = Paths.home) -> PathGuard.Verdict {
+        let path = (rawPath as NSString).standardizingPath
+        guard path.hasSuffix(".app") else { return .refused("Ce n'est pas une application.") }
+        guard appRoots(home: home).contains(where: { path.hasPrefix($0 + "/") }) else {
+            return .refused("Seules les apps du disque interne (/Applications, ~/Applications) sont désinstallables ici.")
+        }
+        if path.hasPrefix("/Volumes/") || path.hasPrefix("/System/") { return .refused("App système ou sur un disque externe.") }
+        guard !Paths.isSymlink(path), Paths.isDirectory(path) else { return .refused("Lien ou élément introuvable.") }
+        // Le chemin réel doit être le même (pas de lien dans le parent vers ailleurs).
+        let realParent = Paths.canonical((path as NSString).deletingLastPathComponent)
+        guard appRoots(home: home).map(Paths.canonical).contains(where: { realParent == $0 || realParent.hasPrefix($0 + "/") }) else {
+            return .refused("Le chemin réel de l'app est ailleurs.")
+        }
+        guard let id = Bundle(path: path)?.bundleIdentifier?.lowercased() else { return .refused("App sans identifiant.") }
+        if id.hasPrefix("com.apple.") { return .refused("App Apple : elle fait partie de macOS.") }
+        if id == Bundle.main.bundleIdentifier?.lowercased() || id == "fr.dynamicpage.boostmymac" {
+            return .refused("BoostMyMac ne se désinstalle pas lui-même.")
+        }
+        return .allowed
+    }
+
+    static func teamIdentifier(of path: String) -> String? {
+        var code: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code) == errSecSuccess, let code else { return nil }
+        var info: CFDictionary?
+        guard SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+              let dict = info as? [String: Any] else { return nil }
+        return dict[kSecCodeInfoTeamIdentifier as String] as? String
+    }
+
+    // MARK: Fichiers restants
+
+    /// Noms trop génériques pour identifier une app à eux seuls.
+    static let genericNames: Set<String> = [
+        "google", "microsoft", "apple", "adobe", "mozilla", "common", "shared", "electron", "helper", "helpers",
+        "update", "updater", "app", "application", "support", "cache", "caches", "data", "logs", "temp", "tmp",
+        "plugins", "default", "user", "users", "settings", "preferences", "crashpad", "sentry", "squirrel",
+    ]
+
+    struct Location: Sendable {
+        var path: String
+        var label: String
+        var filesOnly: Bool = false
+        /// Partagé entre plusieurs apps d'un même éditeur : à vérifier, jamais coché d'office.
+        var shared: Bool = false
+        /// Dossier système (/Library) : suppression avec un mot de passe administrateur, non gérée ici.
+        var system: Bool = false
+    }
+
+    static func locations(home: String = Paths.home) -> [Location] {
+        let lib = home + "/Library"
+        var list = [
+            Location(path: lib + "/Application Support", label: "Données de l'app"),
+            Location(path: lib + "/Caches", label: "Cache"),
+            Location(path: lib + "/Preferences", label: "Préférences", filesOnly: true),
+            Location(path: lib + "/Preferences/ByHost", label: "Préférences", filesOnly: true),
+            Location(path: lib + "/Containers", label: "Conteneur"),
+            Location(path: lib + "/Group Containers", label: "Conteneur partagé", shared: true),
+            Location(path: lib + "/Saved Application State", label: "État des fenêtres"),
+            Location(path: lib + "/HTTPStorages", label: "Stockage web"),
+            Location(path: lib + "/WebKit", label: "Données WebKit"),
+            Location(path: lib + "/Logs", label: "Journaux"),
+            Location(path: lib + "/Logs/DiagnosticReports", label: "Rapports de plantage", filesOnly: true),
+            Location(path: lib + "/Application Scripts", label: "Scripts de l'app"),
+            Location(path: lib + "/LaunchAgents", label: "Lancement automatique", filesOnly: true),
+        ]
+        if !Paths.isOverridden {
+            list += [
+                Location(path: "/Library/Application Support", label: "Données partagées (système)", system: true),
+                Location(path: "/Library/Caches", label: "Cache (système)", system: true),
+                Location(path: "/Library/Preferences", label: "Préférences (système)", filesOnly: true, system: true),
+                Location(path: "/Library/LaunchAgents", label: "Lancement automatique (système)", filesOnly: true, system: true),
+                Location(path: "/Library/LaunchDaemons", label: "Service système", filesOnly: true, system: true),
+                Location(path: "/Library/PrivilegedHelperTools", label: "Outil privilégié", filesOnly: true, system: true),
+            ]
+        }
+        return list
+    }
+
+    /// Le nom d'une entrée de bibliothèque correspond-il à cette app ?
+    static func matches(_ rawName: String, app: InstalledApp, location: Location) -> Bool {
+        var name = rawName.lowercased()
+        for suffix in [".plist", ".savedstate", ".binarycookies", ".ips", ".crash", ".diag"] where name.hasSuffix(suffix) {
+            name = String(name.dropLast(suffix.count))
+        }
+        let ids = app.allBundleIDs.map { $0.lowercased() }
+        // ByHost : « com.editeur.app.<UUID-machine> »
+        for id in ids {
+            if name == id || name.hasPrefix(id + ".") { return true }
+            if name == "group." + id || name.hasPrefix("group." + id + ".") { return true }
+        }
+        // Conteneurs partagés « TEAMID.com.editeur.app » ou « TEAMID.app ».
+        if let team = app.teamID?.lowercased(), name.hasPrefix(team + ".") {
+            let rest = String(name.dropFirst(team.count + 1))
+            if ids.contains(where: { rest == $0 || rest.hasPrefix($0 + ".") || $0.hasPrefix(rest + ".") }) { return true }
+            if appNames(app).contains(rest) { return true }
+        }
+        // Rapports de plantage : « NomExécutable-2026-11-29-101010 ».
+        if location.label == "Rapports de plantage" {
+            return appNames(app).contains { name.hasPrefix($0 + "-") || name.hasPrefix($0 + "_") }
+        }
+        // Dossier nommé comme l'app (« Application Support/Discord »).
+        if !location.filesOnly, appNames(app).contains(name) { return true }
+        return false
+    }
+
+    static func appNames(_ app: InstalledApp) -> Set<String> {
+        let candidates = [app.name, app.executable, ((app.path as NSString).lastPathComponent as NSString).deletingPathExtension]
+        return Set(candidates.compactMap { $0?.lowercased() }.filter { $0.count >= 3 && !genericNames.contains($0) })
+    }
+
+    /// Cherche tout ce que l'app a laissé sur le disque interne.
+    static func leftovers(for app: InstalledApp, home: String = Paths.home) -> [CleanupItem] {
+        let fm = FileManager.default
+        let guardrail = PathGuard(home: home)
+        var items: [CleanupItem] = []
+        var seen = Set<String>()
+        for location in locations(home: home) {
+            guard let children = try? fm.contentsOfDirectory(atPath: location.path) else { continue }
+            for child in children where !child.hasPrefix(".") {
+                let full = location.path + "/" + child
+                if location.filesOnly && Paths.isDirectory(full) { continue }
+                guard matches(child, app: app, location: location), seen.insert(full).inserted else { continue }
+                if Paths.isSymlink(full) && !location.filesOnly { continue }
+                let size = SizeCalculator.size(of: full).bytes
+                var protectedReason: String?
+                var method: CleanupMethod = .trash
+                var safety: Safety = location.shared ? .review : .safe
+                var detail = location.label
+                // Gros dossier de données (jeux Steam, projets, sauvegardes…) : décision de l'utilisateur.
+                if !location.filesOnly && !location.label.hasPrefix("Cache") && size >= 100_000_000 {
+                    safety = .review
+                    detail += " · volumineux : vérifiez qu'il n'y a rien à garder"
+                }
+                if location.system {
+                    method = .displayOnly
+                    safety = .review
+                } else if case let .refused(reason) = guardrail.check(full) {
+                    protectedReason = reason
+                }
+                items.append(CleanupItem(
+                    id: "leftover|" + full, title: child,
+                    detail: detail + (location.system ? " · nécessite un mot de passe administrateur" : ""),
+                    path: full, size: size, safety: safety, category: .orphans, group: location.label,
+                    method: method, ruleID: "uninstall-leftover", lastModified: Paths.modificationDate(full),
+                    protectedReason: protectedReason, owningBundleIDs: app.allBundleIDs, regenerable: false))
+            }
+        }
+        return items.sorted { $0.size > $1.size }
+    }
+
+    /// L'élément « application » lui-même.
+    static func bundleItem(for app: InstalledApp) -> CleanupItem {
+        CleanupItem(id: "app|" + app.path, title: app.name, detail: "Application", path: app.path,
+                    size: app.size ?? SizeCalculator.size(of: app.path).bytes, safety: .safe, category: .orphans,
+                    group: "Application", method: .trash, ruleID: "uninstall-app",
+                    lastModified: Paths.modificationDate(app.path), owningBundleIDs: app.allBundleIDs, regenerable: false)
+    }
+
+    /// Désinstalle : l'app d'abord (si elle refuse de partir, rien d'autre n'est touché), puis ses restes.
+    static func uninstall(_ app: InstalledApp, leftovers: [CleanupItem], removeApp: Bool = true, home: String = Paths.home,
+                          runningBundleIDs: [String] = RunningApps.bundleIDs(),
+                          trash: Cleaner.Trasher = Cleaner.systemTrash) -> CleanupOutcome {
+        var outcome = CleanupOutcome()
+        if removeApp {
+            let appOutcome = Cleaner.clean([bundleItem(for: app)], home: home, runningBundleIDs: runningBundleIDs,
+                                           trash: trash, allowedAppBundles: [app.path])
+            outcome.freed += appOutcome.freed
+            outcome.succeeded += appOutcome.succeeded
+            outcome.entries += appOutcome.entries
+            if let failure = appOutcome.failures.first {
+                var reason = failure.reason
+                if app.isAppStore && reason.contains("Permission") {
+                    reason = "App de l'App Store protégée : supprimez-la depuis le Launchpad, puis relancez la recherche de restes."
+                }
+                outcome.failures.append((failure.item, reason))
+                return outcome
+            }
+        }
+        let rest = Cleaner.clean(leftovers.filter(\.method.isActionable), home: home,
+                                 runningBundleIDs: runningBundleIDs, trash: trash)
+        outcome.freed += rest.freed
+        outcome.succeeded += rest.succeeded
+        outcome.failures += rest.failures
+        outcome.entries += rest.entries
+        return outcome
+    }
+}

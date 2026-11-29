@@ -1,0 +1,590 @@
+import AppKit
+import Foundation
+import Observation
+
+enum SidebarDestination: Hashable {
+    case overview
+    case all
+    case category(CleanupCategory)
+    case apps
+    case running
+    case history
+}
+
+@MainActor
+@Observable
+final class AppModel {
+    enum ScanPhase: Equatable {
+        case idle
+        case scanning
+        case finished(Date)
+    }
+
+    // MARK: État
+
+    var destination: SidebarDestination? = .overview
+    /// Écran « Applications » : désinstallation avec recherche des restes.
+    let uninstaller = UninstallerModel()
+    var phase: ScanPhase = .idle
+    var progressText = ""
+    var scanningCategories: Set<CleanupCategory> = []
+    private(set) var items: [String: CleanupItem] = [:]
+    var selection: Set<String> = []
+    private(set) var families: [ProjectFamily] = []
+    private(set) var disk: DiskInfo? = DiskInfo.current()
+    /// Disques externes branchés (SSD…).
+    private(set) var volumes: [VolumeInfo] = Volumes.mounted()
+    /// Volumes analysés lors de la dernière analyse, pour signaler un SSD branché ou débranché depuis.
+    private(set) var scannedVolumeKeys: Set<String> = []
+    private(set) var trashSize: Int64?
+    private(set) var hasFullDiskAccess = FullDiskAccess.isGranted
+    private(set) var history: [HistoryEntry] = HistoryStore.load()
+    private(set) var runningApps: [(id: String, name: String)] = []
+
+    /// Simulateurs, émulateurs et machines virtuelles qui tournent.
+    private(set) var runningTasks: [RunningTask] = []
+    private(set) var stoppingTaskIDs: Set<String> = []
+    var runningTaskMessage: String?
+    private var monitorTask: Task<Void, Never>?
+
+    /// L'analyse affichée vient du disque (lancement précédent), pas d'une analyse faite pendant cette session.
+    private(set) var isRestoredScan = false
+    var isCleaning = false
+    /// Apps mises dans le panier pour être désinstallées (clé : chemin de l'app).
+    private(set) var uninstallJobs: [String: UninstallJob] = [:]
+    /// Récapitulatif du panier affiché.
+    var showingCart = false
+    var lastOutcome: OutcomeSummary?
+    var restoreMessage: String?
+
+    struct OutcomeSummary: Identifiable {
+        let id = UUID()
+        var freed: Int64
+        var succeeded: Int
+        var failures: [(title: String, reason: String)]
+    }
+
+    private var scanTask: Task<Void, Never>?
+    private var scanCancelled = false
+
+    init() {
+        uninstaller.owner = self
+        refreshSystemInfo()
+        restoreLastScan()
+        // Les apps ouvertes/fermées changent l'état « Fermez … avant de nettoyer ».
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshRunningApps() }
+            }
+        }
+        // Branchement ou retrait d'un SSD.
+        for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.volumes = Volumes.mounted() }
+            }
+        }
+    }
+
+    // MARK: Lecture
+
+    func items(in category: CleanupCategory) -> [CleanupItem] {
+        items.values.filter { $0.category == category }.sorted { $0.size > $1.size }
+    }
+
+    func groups(in category: CleanupCategory) -> [(name: String, items: [CleanupItem], total: Int64)] {
+        let grouped = Dictionary(grouping: items(in: category), by: \.group)
+        return grouped.map { name, list in (name, list.sorted { $0.size > $1.size }, list.reduce(0) { $0 + $1.size }) }
+            .sorted { $0.total > $1.total }
+    }
+
+    func total(of category: CleanupCategory) -> Int64 {
+        items.values.filter { $0.category == category && $0.method.isActionable }.reduce(0) { $0 + $1.size }
+    }
+
+    func safeTotal(of category: CleanupCategory) -> Int64 {
+        items.values.filter { $0.category == category && $0.isPreselected }.reduce(0) { $0 + $1.size }
+    }
+
+    /// Espace récupérable, hors gros fichiers personnels (films, archives…) : ceux-là sont un choix, pas du superflu.
+    var grandTotal: Int64 { CleanupCategory.allCases.filter { $0 != .largeFiles }.reduce(0) { $0 + total(of: $1) } }
+    var safeGrandTotal: Int64 { items.values.filter(\.isPreselected).reduce(0) { $0 + $1.size } }
+
+    func selectedItems(in category: CleanupCategory? = nil) -> [CleanupItem] {
+        selection.compactMap { items[$0] }.filter { category == nil || $0.category == category }
+    }
+
+    func selectedTotal(in category: CleanupCategory? = nil) -> Int64 {
+        selectedItems(in: category).reduce(0) { $0 + $1.size }
+    }
+
+    func item(_ id: String) -> CleanupItem? { items[id] }
+
+    var allItems: [CleanupItem] { Array(items.values) }
+
+    /// Projet auquel appartient chaque élément (artefacts, worktrees), pour le regroupement « Par projet ».
+    func projectIndex() -> [String: String] {
+        var map: [String: String] = [:]
+        for family in families {
+            for env in family.environments {
+                for id in env.itemIDs { map[id] = family.name }
+            }
+        }
+        let roots = families.flatMap { f in f.environments.map { ($0.path, f.name) } }
+        for item in items.values where map[item.id] == nil {
+            guard let p = item.path, let match = roots.first(where: { p == $0.0 || p.hasPrefix($0.0 + "/") }) else { continue }
+            map[item.id] = match.1
+        }
+        return map
+    }
+
+    /// Disques sur lesquels l'analyse a trouvé quelque chose.
+    var diskFilters: [DiskFilter] {
+        let names = Set(items.values.compactMap { $0.path.flatMap(Volumes.volumeName(for:)) }).sorted()
+        return names.isEmpty ? [] : [.all, .mac] + names.map { .volume($0) }
+    }
+
+    var isScanning: Bool { phase == .scanning }
+
+    /// Les disques à analyser ont changé depuis la dernière analyse (SSD branché, retiré ou activé).
+    var volumesChangedSinceScan: Bool {
+        guard case .finished = phase else { return false }
+        return Set(volumes.filter(\.isEnabled).map(\.key)) != scannedVolumeKeys
+    }
+
+    func setVolume(_ volume: VolumeInfo, enabled: Bool) {
+        Volumes.setEnabled(enabled, key: volume.key)
+        volumes = Volumes.mounted()
+        // Un disque retiré de l'analyse sort aussitôt des listes et du bac ; l'activer demande une nouvelle analyse.
+        guard !enabled, !isScanning, !isCleaning else { return }
+        let root = volume.path + "/"
+        for (id, item) in items where item.allPaths.contains(where: { $0.hasPrefix(root) }) {
+            items[id] = nil
+            selection.remove(id)
+        }
+        scannedVolumeKeys.remove(volume.key)
+        pruneFamilies(removedRoots: families.flatMap(\.environments).map(\.path).filter { $0.hasPrefix(root) })
+        persistScan()
+    }
+
+    /// Espace récupérable sur un disque donné (nil = disque du Mac).
+    func reclaimable(onVolume root: String?) -> Int64 {
+        items.values.filter { item in
+            guard item.method.isActionable, item.category != .largeFiles else { return false }
+            // Sans chemin (simulateurs, runtimes…), l'élément est sur le Mac.
+            guard let path = item.path else { return root == nil }
+            if let root { return path.hasPrefix(root + "/") }
+            return !path.hasPrefix("/Volumes/")
+        }.reduce(0) { $0 + $1.size }
+    }
+
+    // MARK: Sélection
+
+    func toggle(_ item: CleanupItem) {
+        guard item.isSelectable else { return }
+        if selection.contains(item.id) { selection.remove(item.id) } else { selection.insert(item.id) }
+    }
+
+    func selectSafe(in category: CleanupCategory) {
+        for item in items(in: category) where item.isPreselected { selection.insert(item.id) }
+    }
+
+    func setSelection(_ ids: [String], selected: Bool) {
+        for id in ids {
+            guard let item = items[id], item.isSelectable else { continue }
+            if selected { selection.insert(id) } else { selection.remove(id) }
+        }
+    }
+
+    func deselectAll(in category: CleanupCategory) {
+        for item in items(in: category) { selection.remove(item.id) }
+    }
+
+    // MARK: Analyse
+
+    /// Apps ouvertes qui empêchent de nettoyer cet élément.
+    func blockingApps(for item: CleanupItem) -> [String] {
+        guard !item.owningBundleIDs.isEmpty else { return [] }
+        let owners = item.owningBundleIDs.map { $0.lowercased() }
+        return runningApps.filter { app in
+            owners.contains { $0 == app.id || $0.hasPrefix(app.id + ".") }
+        }.map(\.name)
+    }
+
+    func refreshRunningApps() {
+        runningApps = NSWorkspace.shared.runningApplications.compactMap { app in
+            guard let id = app.bundleIdentifier else { return nil }
+            return (id.lowercased(), app.localizedName ?? id)
+        }
+    }
+
+    func refreshSystemInfo() {
+        refreshRunningApps()
+        disk = DiskInfo.current()
+        volumes = Volumes.mounted()
+        hasFullDiskAccess = FullDiskAccess.isGranted
+        Task.detached(priority: .utility) { [weak self] in
+            let size = TrashInfo.size()
+            await MainActor.run { self?.trashSize = size }
+        }
+    }
+
+    func scanAll() {
+        guard !isScanning else { return }
+        scanTask?.cancel()
+        phase = .scanning
+        isRestoredScan = false
+        scanCancelled = false
+        items = [:]
+        selection = []
+        families = []
+        scanningCategories = Set(CleanupCategory.allCases)
+        refreshSystemInfo()
+        scannedVolumeKeys = Set(volumes.filter(\.isEnabled).map(\.key))
+
+        let report: @Sendable (String) -> Void = { [weak self] text in
+            Task { @MainActor in self?.progressText = text }
+        }
+
+        scanTask = Task { [weak self] in
+            await withTaskGroup(of: ScanBatch.self) { group in
+                group.addTask {
+                    let rules = RuleCatalog.all()
+                    let found = await RuleScanner.scan(rules: rules, progress: report)
+                    return ScanBatch(categories: [.xcode, .devCaches, .aiTools, .systemJunk], items: found, families: nil, partial: true)
+                }
+                group.addTask {
+                    report("Simulateurs et runtimes…")
+                    return ScanBatch(categories: [], items: XcodeScanner.scan(), families: nil, partial: true)
+                }
+                group.addTask {
+                    report("Traces de Claude Code…")
+                    return ScanBatch(categories: [], items: ClaudeScanner.scan(), families: nil, partial: true)
+                }
+                group.addTask {
+                    let result = await ProjectScanner.scan(progress: report)
+                    return ScanBatch(categories: [.projects], items: result.items, families: result.families, partial: false)
+                }
+                group.addTask {
+                    ScanBatch(categories: [.orphans], items: OrphanScanner.scan(progress: report), families: nil, partial: false)
+                }
+                group.addTask {
+                    ScanBatch(categories: [.largeFiles], items: LargeFileScanner.scan(progress: report), families: nil, partial: false)
+                }
+                for await batch in group {
+                    self?.apply(batch)
+                }
+            }
+            self?.finishScan()
+        }
+    }
+
+    func cancelScan() {
+        scanTask?.cancel()
+        scanCancelled = true
+        finishScan()
+    }
+
+    private func apply(_ batch: ScanBatch) {
+        for item in batch.items {
+            // En cas de doublon de chemin entre scanners, la première trouvaille l'emporte.
+            if items[item.id] == nil { items[item.id] = item }
+            if item.isPreselected && Preferences.shared.preselectsSafe { selection.insert(item.id) }
+        }
+        if let families = batch.families { self.families = families }
+        // Les catégories « IA » et « Xcode » reçoivent plusieurs lots : on ne les marque prêtes qu'à la fin.
+        for category in batch.categories where !batch.partial { scanningCategories.remove(category) }
+    }
+
+    private func finishScan() {
+        scanningCategories = []
+        progressText = ""
+        phase = .finished(Date())
+        dedupeNestedPaths()
+        // Une analyse interrompue reste incomplète : on garde la précédente sur le disque.
+        if !scanCancelled { persistScan() }
+    }
+
+    // MARK: Dernière analyse
+
+    /// Reprend l'analyse du lancement précédent, sans ce qui a disparu du disque depuis.
+    private func restoreLastScan() {
+        guard ScanReport.outputDirectory == nil, let snapshot = ScanStore.load() else { return }
+        let present = ScanStore.stillPresent(snapshot.items)
+        items = Dictionary(present.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        selection = Preferences.shared.preselectsSafe ? Set(present.filter(\.isPreselected).map(\.id)) : []
+        families = snapshot.families
+        scannedVolumeKeys = Set(snapshot.volumeKeys)
+        pruneFamilies(removedRoots: snapshot.families.flatMap(\.environments).map(\.path).filter { !Paths.lexists($0) })
+        phase = .finished(snapshot.date)
+        isRestoredScan = true
+    }
+
+    private func persistScan() {
+        guard case let .finished(date) = phase, ScanReport.outputDirectory == nil else { return }
+        let snapshot = ScanSnapshot(date: date, items: Array(items.values), families: families,
+                                    volumeKeys: Array(scannedVolumeKeys))
+        Task.detached(priority: .utility) { ScanStore.save(snapshot) }
+    }
+
+    /// Date de l'analyse affichée, si elle est terminée.
+    var lastScanDate: Date? {
+        if case let .finished(date) = phase { return date }
+        return nil
+    }
+
+    /// Relance l'analyse au démarrage selon le réglage choisi.
+    func scanOnLaunchIfNeeded() {
+        guard ScanReport.outputDirectory == nil, !isScanning else { return }
+        switch Preferences.shared.launchScan {
+        case .keep: return
+        case .always: scanAll()
+        case .ifOld:
+            if let date = lastScanDate, Date().timeIntervalSince(date) < 86_400 { return }
+            if lastScanDate != nil { scanAll() }
+        }
+    }
+
+    /// Oublie la dernière analyse : l'app repart comme au premier lancement.
+    func forgetLastScan() {
+        guard !isScanning, !isCleaning else { return }
+        ScanStore.clear()
+        items = [:]
+        selection = []
+        families = []
+        scannedVolumeKeys = []
+        isRestoredScan = false
+        phase = .idle
+    }
+
+    /// Retire les éléments contenus dans un autre élément déjà listé (évite de compter deux fois).
+    private func dedupeNestedPaths() {
+        let withPaths = items.values.compactMap { item -> (String, CleanupItem)? in
+            guard let p = item.path, case .trash = item.method, item.additionalPaths.isEmpty else { return nil }
+            return (p, item)
+        }.sorted { $0.0.count < $1.0.count }
+        var kept: [String] = []
+        for (path, item) in withPaths {
+            if kept.contains(where: { path.hasPrefix($0 + "/") }) {
+                items[item.id] = nil
+                selection.remove(item.id)
+            } else {
+                kept.append(path)
+            }
+        }
+    }
+
+    // MARK: Panier
+
+    /// Contenu du panier prêt à nettoyer : désinstallations d'abord, sans doublon de chemin.
+    var cart: CartPlanner.Plan {
+        CartPlanner.plan(items: selectedItems().filter(\.isSelectable), jobs: Array(uninstallJobs.values))
+    }
+
+    func setJob(_ job: UninstallJob?, for path: String) {
+        if let job, job.itemCount > 0 { uninstallJobs[path] = job } else { uninstallJobs[path] = nil }
+    }
+
+    func removeFromCart(_ ids: [String]) {
+        for id in ids { selection.remove(id) }
+    }
+
+    func emptyCart() {
+        selection = []
+        uninstallJobs = [:]
+    }
+
+    func openCart() {
+        guard !cart.isEmpty, !isCleaning else { return }
+        showingCart = true
+    }
+
+    /// Nettoie tout le panier : les apps d'abord (chacune avant ses restes), puis le reste.
+    func cleanCart() {
+        let plan = cart
+        guard !plan.isEmpty, !isCleaning else { return }
+        showingCart = false
+        isCleaning = true
+        let report: @Sendable (String) -> Void = { [weak self] text in
+            Task { @MainActor in self?.progressText = text }
+        }
+        Task.detached(priority: .userInitiated) { [weak self] in
+            var outcome = CleanupOutcome()
+            for job in plan.jobs {
+                report("Désinstallation de \(job.app.name)…")
+                let result = AppUninstaller.uninstall(job.app, leftovers: job.leftovers, removeApp: job.removeApp)
+                outcome.freed += result.freed
+                outcome.succeeded += result.succeeded
+                outcome.failures += result.failures
+                outcome.entries += result.entries
+            }
+            if !plan.items.isEmpty {
+                let result = Cleaner.clean(plan.items, progress: report)
+                outcome.freed += result.freed
+                outcome.succeeded += result.succeeded
+                outcome.failures += result.failures
+                outcome.entries += result.entries
+            }
+            await self?.finishClean(outcome, jobs: plan.jobs)
+        }
+    }
+
+    private func finishClean(_ outcome: CleanupOutcome, jobs: [UninstallJob]) {
+        for job in jobs { uninstallJobs[job.app.path] = nil }
+        uninstaller.didClean(jobs.filter(\.removeApp).map(\.app.path))
+        // Un reste d'app également listé par l'analyse disparaît des deux côtés.
+        let cleanedPaths = Set(outcome.succeeded.compactMap(\.path))
+        for (id, item) in items where item.path.map(cleanedPaths.contains) ?? false {
+            items[id] = nil
+            selection.remove(id)
+        }
+        for item in outcome.succeeded {
+            items[item.id] = nil
+            selection.remove(item.id)
+        }
+        // Les artefacts d'un worktree supprimé disparaissent avec lui.
+        let removedRoots = outcome.succeeded.compactMap { item -> String? in
+            if case .gitWorktreeRemove = item.method { return item.path }
+            return nil
+        }
+        for (id, item) in items {
+            if let p = item.path, removedRoots.contains(where: { p.hasPrefix($0 + "/") }) {
+                items[id] = nil
+                selection.remove(id)
+            }
+        }
+        pruneFamilies(removedRoots: removedRoots)
+        persistScan()
+
+        history.insert(contentsOf: outcome.entries.reversed(), at: 0)
+        HistoryStore.save(history)
+        lastOutcome = OutcomeSummary(freed: outcome.freed, succeeded: outcome.succeeded.count,
+                                     failures: outcome.failures.map { ($0.item.title, $0.reason) })
+        isCleaning = false
+        progressText = ""
+        refreshSystemInfo()
+    }
+
+    /// Recalcule les projets après la disparition d'éléments ou d'environnements.
+    private func pruneFamilies(removedRoots: [String]) {
+        families = families.map { family in
+            var f = family
+            f.environments = f.environments.map { env in
+                var e = env
+                e.itemIDs = e.itemIDs.filter { items[$0] != nil }
+                e.artifactsSize = e.itemIDs.compactMap { items[$0] }.filter { $0.ruleID.hasPrefix("artifact-") }.reduce(0) { $0 + $1.size }
+                return e
+            }.filter { !removedRoots.contains($0.path) }
+            return f
+        }.filter { !$0.environments.isEmpty }
+    }
+
+    func restore(_ entry: HistoryEntry) {
+        if let error = Cleaner.restore(entry) {
+            restoreMessage = error
+            return
+        }
+        if let index = history.firstIndex(where: { $0.id == entry.id }) {
+            history[index].restored = true
+            HistoryStore.save(history)
+        }
+        restoreMessage = "« \(entry.title) » a été remis à sa place."
+        refreshSystemInfo()
+    }
+
+    /// Ajoute des entrées à l'historique (désinstallations…).
+    func record(_ entries: [HistoryEntry]) {
+        history.insert(contentsOf: entries.reversed(), at: 0)
+        HistoryStore.save(history)
+        refreshSystemInfo()
+    }
+
+    func clearHistory() {
+        history = []
+        HistoryStore.save(history)
+    }
+
+    // MARK: Simulateurs et machines virtuelles
+
+    func refreshRunningTasks() async {
+        let (procs, sims) = await Task.detached(priority: .utility) { () -> ([VirtualizationMonitor.ProcessInfoLine], [VirtualizationMonitor.BootedSimulator]) in
+            let procs = VirtualizationMonitor.processes()
+            return (procs, VirtualizationMonitor.bootedSimulators(processes: procs))
+        }.value
+        runningTasks = VirtualizationMonitor.snapshot(processes: procs, simulators: sims)
+        stoppingTaskIDs.formIntersection(runningTasks.map(\.id))
+    }
+
+    /// Surveille en continu, plus souvent quand l'écran est ouvert.
+    func startMonitoringRunningTasks() {
+        guard monitorTask == nil, ScanReport.outputDirectory == nil else { return }
+        monitorTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refreshRunningTasks()
+                let fast = self?.destination == .running
+                try? await Task.sleep(for: .seconds(fast ? 3 : 15))
+            }
+        }
+    }
+
+    func stop(_ task: RunningTask) {
+        guard !stoppingTaskIDs.contains(task.id) else { return }
+        stoppingTaskIDs.insert(task.id)
+        runningTaskMessage = nil
+        if case let .quitApp(bundleID) = task.stop {
+            for app in NSRunningApplication.runningApplications(withBundleIdentifier: bundleID) { app.terminate() }
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                await self?.refreshRunningTasks()
+                try? await Task.sleep(for: .seconds(4))
+                await self?.refreshRunningTasks()
+                guard let self, self.runningTasks.contains(where: { $0.id == task.id }) else { return }
+                self.stoppingTaskIDs.remove(task.id)
+                self.runningTaskMessage = "« \(task.name) » n'a pas encore quitté : il attend peut-être une réponse dans sa fenêtre."
+            }
+            return
+        }
+        let stop = task.stop
+        let name = task.name
+        Task { [weak self] in
+            let error = await Task.detached(priority: .userInitiated) { VirtualizationMonitor.stop(stop) }.value
+            if let error, !error.isEmpty {
+                self?.runningTaskMessage = "« \(name) » n'a pas pu être arrêté : \(error)"
+                self?.stoppingTaskIDs.remove(task.id)
+            }
+            try? await Task.sleep(for: .seconds(1))
+            await self?.refreshRunningTasks()
+        }
+    }
+
+    func stopAllSimulators() {
+        for task in runningTasks where task.kind == .simulator { if case .simctl = task.stop { stop(task) } }
+    }
+
+    // MARK: Finder
+
+    func reveal(_ item: CleanupItem) {
+        guard let path = item.path else { return }
+        reveal(path: path)
+    }
+
+    func reveal(path: String) {
+        if Paths.lexists(path) {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        } else {
+            let parent = (path as NSString).deletingLastPathComponent
+            NSWorkspace.shared.open(URL(fileURLWithPath: parent))
+        }
+    }
+
+    func openTrash() {
+        NSWorkspace.shared.open(URL(fileURLWithPath: NSHomeDirectory() + "/.Trash"))
+    }
+}
+
+struct ScanBatch: Sendable {
+    var categories: [CleanupCategory]
+    var items: [CleanupItem]
+    var families: [ProjectFamily]?
+    var partial: Bool
+}

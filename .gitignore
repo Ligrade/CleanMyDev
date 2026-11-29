@@ -1,0 +1,10 @@
+build/
+*.xcodeproj/
+DerivedData/
+.DS_Store
+xcuserdata/
+.env
+.env.*
+*.p12
+*.key
+credentials*
