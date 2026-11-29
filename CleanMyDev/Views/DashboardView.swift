@@ -1,12 +1,13 @@
 import SwiftUI
 
-/// Vue d'ensemble : ce qu'on peut récupérer, où, et par quoi commencer.
+/// Vue d'ensemble : l'état du Mac, ses disques, et des raccourcis vers chaque catégorie.
 struct DashboardView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.Space.xxl) {
+                if model.phase != .idle { header }
                 if !model.hasFullDiskAccess { FullDiskAccessBanner() }
                 if Paths.isOverridden {
                     Label("Mode test : dossier personnel simulé → \(Paths.home)", systemImage: "testtube.2")
@@ -20,7 +21,6 @@ struct DashboardView: View {
                     storage
                     principles
                 } else {
-                    summary
                     storage
                     recommended
                     categories
@@ -84,50 +84,42 @@ struct DashboardView: View {
         .frame(maxWidth: 640, alignment: .leading)
     }
 
-    // MARK: Résumé
+    // MARK: En-tête
 
-    private var summary: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.s) {
-            Text(summaryTitle)
-                .font(.largeTitle.weight(.semibold))
-                .contentTransition(.numericText())
-            Text(summaryText)
-                .font(.title3)
+    /// Un état factuel du Mac (l'espace libre), jamais ce qui « pourrait » partir.
+    private var header: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+            Text("Votre Mac")
+                .font(.title3.weight(.medium))
                 .foregroundStyle(.secondary)
-                .frame(maxWidth: 680, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-            if model.volumesChangedSinceScan {
-                Button("Disques modifiés depuis l'analyse : relancer", systemImage: "arrow.clockwise") { model.scanAll() }
-                    .buttonStyle(.link)
-                    .padding(.top, Theme.Space.xs)
-            } else if model.isRestoredScan, !model.isCleaning {
-                Button("Analyser à nouveau pour voir les nouveaux fichiers", systemImage: "arrow.clockwise") { model.scanAll() }
-                    .buttonStyle(.link)
-                    .padding(.top, Theme.Space.xs)
+            Text(model.disk.map { "\($0.available.formattedBytes) libres" } ?? "Vue d'ensemble")
+                .font(.largeTitle.weight(.semibold).monospacedDigit())
+                .contentTransition(.numericText())
+            HStack(alignment: .center, spacing: Theme.Space.m) {
+                HStack(spacing: Theme.Space.s) {
+                    if model.isScanning { ProgressView().controlSize(.small) }
+                    Text(statusText)
+                        .foregroundStyle(model.volumesChangedSinceScan && !model.isScanning ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: Theme.Space.m)
+                Button { model.scanAll() } label: {
+                    Label(model.isScanning ? "Analyse…" : "Analyser à nouveau", systemImage: "arrow.clockwise")
+                }
+                .controlSize(.large)
+                .disabled(model.isScanning || model.isCleaning)
             }
+            .padding(.top, Theme.Space.s)
         }
     }
 
-    private var summaryTitle: String {
+    private var statusText: String {
         switch model.phase {
-        case .idle: ""
-        case .scanning: model.grandTotal > 0 ? "\(model.grandTotal.formattedBytes) trouvés pour l'instant" : "Analyse en cours…"
-        case .finished: model.grandTotal > 0 ? "Jusqu'à \(model.grandTotal.formattedBytes) à récupérer" : "Rien à récupérer"
-        }
-    }
-
-    private var summaryText: String {
-        let safe = model.safeGrandTotal
-        let large = model.total(of: .largeFiles)
-        var text = safe > 0
-            ? "\(safe.formattedBytes) sans risque sont déjà dans le bac. Le reste attend votre décision."
-            : "Rien de sans risque pour l'instant : chaque élément attend votre décision."
-        if large > 0 { text += " \(large.formattedBytes) de gros fichiers personnels sont listés à part, jamais cochés." }
-        switch model.phase {
-        case .scanning: return "Lecture seule, rien n'est touché. " + text
+        case .idle: return ""
+        case .scanning: return "Analyse en cours, en lecture seule"
         case let .finished(date):
-            return text + (model.isRestoredScan ? " Dernière analyse \(date.relativeFrench), reprise au lancement." : " Analyse \(date.relativeFrench).")
-        case .idle: return text
+            if model.volumesChangedSinceScan { return "Disques modifiés depuis la dernière analyse" }
+            return "Dernière analyse \(date.relativeFrench)"
         }
     }
 
@@ -170,25 +162,20 @@ struct DashboardView: View {
     private var recommended: some View {
         // Ce qui peut partir tout de suite d'abord ; ce qui attend qu'une app soit quittée ensuite.
         let ranked = Ranking.recommendations(from: model.items.values, limit: 40)
-        let picks = Array((ranked.filter { model.blockingApps(for: $0).isEmpty } + ranked.filter { !model.blockingApps(for: $0).isEmpty }).prefix(8))
-        return VStack(alignment: .leading, spacing: Theme.Space.m) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Par où commencer").font(.title3.weight(.semibold))
-                Text("le sans-risque d'abord, puis le plus lourd").font(.callout).foregroundStyle(.secondary)
-                Spacer()
-                Button("Tout le classement") { model.destination = .all }.buttonStyle(.link)
-            }
-            if picks.isEmpty {
-                Text(model.isScanning ? "Les recommandations arrivent au fil de l'analyse." : "Rien à recommander : votre Mac est propre.")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(Theme.Space.l)
-                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
-            } else {
-                GroupedBlock {
-                    ForEach(Array(picks.enumerated()), id: \.element.id) { index, item in
-                        if index > 0 { BlockDivider(leading: 52) }
-                        RecommendationRow(item: item)
+        let picks = Array((ranked.filter { model.blockingApps(for: $0).isEmpty } + ranked.filter { !model.blockingApps(for: $0).isEmpty }).prefix(5))
+        return Group {
+            if !picks.isEmpty {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("Par où commencer").font(.title3.weight(.semibold))
+                        Spacer()
+                        Button("Tout le classement") { model.destination = .all }.buttonStyle(.link)
+                    }
+                    GroupedBlock {
+                        ForEach(Array(picks.enumerated()), id: \.element.id) { index, item in
+                            if index > 0 { BlockDivider(leading: 52) }
+                            RecommendationRow(item: item)
+                        }
                     }
                 }
             }
@@ -286,6 +273,11 @@ private struct RecommendationRow: View {
     @Environment(AppModel.self) private var model
     let item: CleanupItem
 
+    /// L'étiquette de risque est déjà affichée : on ne la répète pas, sauf « Se régénère tout seul ».
+    private var recommendationDetail: String {
+        item.safety == .safe && item.regenerable ? "Se régénère tout seul · " + item.group : item.group
+    }
+
     var body: some View {
         let blocking = model.blockingApps(for: item)
         HStack(spacing: Theme.Space.m) {
@@ -297,7 +289,7 @@ private struct RecommendationRow: View {
                 Text(item.title).lineLimit(1).truncationMode(.middle)
                 HStack(spacing: 6) {
                     RiskTag(safety: item.safety)
-                    Text(blocking.isEmpty ? Ranking.reason(for: item) + " · " + item.group
+                    Text(blocking.isEmpty ? recommendationDetail
                                           : "Quittez " + blocking.joined(separator: ", ") + " avant le nettoyage")
                         .font(.caption)
                         .foregroundStyle(blocking.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
@@ -316,6 +308,7 @@ private struct RecommendationRow: View {
         .padding(.horizontal, Theme.Space.l)
         .padding(.vertical, Theme.Space.s + 2)
         .contextMenu {
+            Button("Garder") { model.keep(item) }
             if item.path != nil { Button("Afficher dans le Finder") { model.reveal(item) } }
         }
     }
@@ -339,15 +332,9 @@ private struct CategoryLine: View {
                     ProgressView().controlSize(.small)
                 } else {
                     let total = model.total(of: category)
-                    let safe = model.safeTotal(of: category)
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text(total > 0 ? total.formattedBytes : "Rien")
-                            .font(.callout.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(total > 0 ? .primary : .tertiary)
-                        if safe > 0 {
-                            Text("\(safe.formattedBytes) sans risque").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
+                    Text(total > 0 ? total.formattedBytes : "Rien")
+                        .font(.callout.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(total > 0 ? .primary : .tertiary)
                 }
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
             }
@@ -363,25 +350,40 @@ private struct CategoryLine: View {
 }
 
 struct FullDiskAccessBanner: View {
+    @State private var showsHelp = false
+
     var body: some View {
-        HStack(alignment: .top, spacing: Theme.Space.m) {
+        HStack(alignment: .center, spacing: Theme.Space.m) {
             Image(systemName: "lock.trianglebadge.exclamationmark")
-                .font(.title3)
+                .font(.system(size: 17))
                 .foregroundStyle(.orange)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Accès complet au disque non accordé").font(.headline)
-                Text("Sans lui, la Corbeille, les conteneurs d'apps et certains caches restent invisibles. Ajoutez CleanMyDev dans Réglages Système › Confidentialité et sécurité › Accès complet au disque, puis relancez l'app. Déjà cochée ? Retirez-la avec « – », ajoutez-la de nouveau, puis relancez.")
+                .frame(width: 22)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Accès complet au disque requis").font(.headline)
+                Text("Pour voir la Corbeille, les conteneurs d'apps et certains caches.")
                     .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    Button("Ouvrir les Réglages") { FullDiskAccess.openSettings() }
-                    Button("Relancer l'app") { AppLocation.relaunch() }
-                }
-                .padding(.top, 4)
             }
-            Spacer(minLength: 0)
+            .layoutPriority(1)
+            Spacer(minLength: Theme.Space.s)
+            Button { showsHelp.toggle() } label: {
+                Image(systemName: "questionmark.circle").foregroundStyle(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .help("Comment l'accorder")
+            .accessibilityLabel("Comment l'accorder")
+            .popover(isPresented: $showsHelp, arrowEdge: .bottom) {
+                Text("Réglages Système › Confidentialité et sécurité › Accès complet au disque : ajoutez CleanMyDev, puis relancez l'app. Déjà cochée ? Retirez-la avec « – », ajoutez-la de nouveau, puis relancez.")
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(Theme.Space.l)
+                    .frame(width: 300, alignment: .leading)
+            }
+            Button("Réglages") { FullDiskAccess.openSettings() }
+            Button("Relancer") { AppLocation.relaunch() }
         }
-        .padding(Theme.Space.l)
+        .padding(.horizontal, Theme.Space.l)
+        .padding(.vertical, Theme.Space.m)
         .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
     }
 }

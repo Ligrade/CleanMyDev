@@ -184,6 +184,36 @@ private struct GeneralSettings: View {
             }
 
             Section {
+                if model.keptEntries.isEmpty {
+                    Text("Aucun élément gardé.").foregroundStyle(.secondary)
+                } else {
+                    ForEach(model.keptEntries) { entry in
+                        HStack(spacing: Theme.Space.m) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(entry.title).lineLimit(1).truncationMode(.middle)
+                                Text(entry.key.hasPrefix("/") ? Paths.abbreviate(entry.key.components(separatedBy: "\n")[0]) : "Gardé " + entry.date.relativeFrench)
+                                    .font(.caption.monospaced()).foregroundStyle(.tertiary)
+                                    .lineLimit(1).truncationMode(.middle)
+                            }
+                            Spacer(minLength: Theme.Space.m)
+                            Button("Ne plus garder") { model.unkeep(key: entry.key) }
+                                .buttonStyle(.borderless)
+                                .disabled(model.isCleaning)
+                        }
+                    }
+                    HStack {
+                        Spacer()
+                        Button("Tout rétablir") { model.unkeepAll() }
+                            .disabled(model.isCleaning)
+                    }
+                }
+            } header: {
+                Text("Éléments gardés")
+            } footer: {
+                Text("Vous les avez vérifiés : ils ne sont plus proposés. Les rétablir les fait revenir dans les listes.")
+            }
+
+            Section {
                 Button("Rétablir l'apparence par défaut") { prefs.resetPersonalization() }
             }
         }
@@ -249,6 +279,7 @@ private struct AboutSettings: View {
 private struct StorageSettings: View {
     @Environment(AppModel.self) private var model
     @State private var roots = AppSettings.extraRoots
+    @State private var ignored = AppSettings.ignoredFolders
     @State private var error: String?
 
     var body: some View {
@@ -306,6 +337,30 @@ private struct StorageSettings: View {
                 Text("Un disque activé est analysé en entier : projets et worktrees, dépendances, gros fichiers, et ses apps comptent comme installées. Sa racine et ses dossiers système ne sont jamais touchés. Les éléments supprimés vont dans la Corbeille de ce disque.")
             }
 
+            Section {
+                if ignored.isEmpty {
+                    Text("Aucun dossier ignoré.").foregroundStyle(.secondary)
+                }
+                ForEach(ignored, id: \.self) { folder in
+                    HStack {
+                        Image(systemName: "eye.slash").foregroundStyle(.secondary).frame(width: 18)
+                        Text(Paths.abbreviate(folder)).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Button {
+                            ignored.removeAll { $0 == folder }
+                            AppSettings.ignoredFolders = ignored
+                        } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.borderless)
+                        .help("Analyser de nouveau ce dossier")
+                    }
+                }
+                Button("Ignorer un dossier…") { addIgnored() }
+            } header: {
+                Text("Dossiers ignorés")
+            } footer: {
+                Text("L'analyse ne parcourt pas ces dossiers : rien de ce qu'ils contiennent n'est listé ni proposé. Un dossier retiré de la liste revient à la prochaine analyse.")
+            }
+
             Section("Accès complet au disque") {
                 HStack {
                     Image(systemName: model.hasFullDiskAccess ? "checkmark.shield.fill" : "exclamationmark.shield")
@@ -319,6 +374,20 @@ private struct StorageSettings: View {
 
         }
         .formStyle(.grouped)
+    }
+
+    private func addIgnored() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Ignorer"
+        panel.message = "Choisissez les dossiers que l'analyse doit laisser de côté."
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls where !ignored.contains(url.path) { ignored.append(url.path) }
+        ignored.sort()
+        AppSettings.ignoredFolders = ignored
+        model.dropIgnoredItems()
     }
 
     private func addRoot() {

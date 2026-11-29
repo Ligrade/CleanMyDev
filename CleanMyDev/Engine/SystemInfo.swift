@@ -11,6 +11,22 @@ enum AppSettings {
         set { UserDefaults.standard.set(newValue, forKey: extraRootsKey) }
     }
 
+    static let ignoredFoldersKey = "ignoredFolders"
+
+    /// Dossiers que l'analyse ne parcourt jamais (Réglages › Dossiers ignorés).
+    static var ignoredFolders: [String] {
+        get { UserDefaults.standard.stringArray(forKey: ignoredFoldersKey) ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: ignoredFoldersKey) }
+    }
+
+    /// Vrai si l'un des chemins est un dossier ignoré ou se trouve dedans.
+    static func isIgnored(_ paths: [String], in folders: [String] = ignoredFolders) -> Bool {
+        guard !folders.isEmpty else { return false }
+        return paths.contains { path in
+            folders.contains { folder in path == folder || path.hasPrefix(folder.hasSuffix("/") ? folder : folder + "/") }
+        }
+    }
+
     /// Refuse les racines dangereuses comme dossier de projets supplémentaire.
     static func validateExtraRoot(_ path: String) -> String? {
         let p = (path as NSString).standardizingPath

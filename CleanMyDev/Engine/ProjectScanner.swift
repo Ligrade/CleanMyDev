@@ -225,8 +225,10 @@ enum ProjectScanner {
         var seen = Set<String>()
         let fm = FileManager.default
 
+        let ignored = AppSettings.ignoredFolders
         func visit(_ path: String, depth: Int) {
             if Task.isCancelled { return }
+            if AppSettings.isIgnored([path], in: ignored) { return }
             guard let children = try? fm.contentsOfDirectory(atPath: path) else { return }
             let childSet = Set(children)
             let isProject = childSet.contains(".git") || children.contains { projectMarkers[$0] != nil }

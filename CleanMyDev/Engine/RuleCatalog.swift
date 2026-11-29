@@ -335,8 +335,12 @@ enum RuleCatalog {
                         explanation: "Cache d'application, recréé au besoin.",
                         category: .systemJunk, group: "Caches d'apps", safety: .safe,
                         paths: ["~/Library/Caches"], expansion: .children,
+                        // Exclus : caches de services Apple sans identifiant d'app (Siri, Photos partagées, Game Center,
+                        // Memoji, iCloud, Plans, Wallet, Spotlight). macOS les recrée aussitôt : les vider ne libère rien
+                        // de durable et peut ralentir le service concerné. Les autres caches d'apps restent proposés.
                         excludedChildren: ["com.apple.nsurlsessiond", "CleanMyDev", "fr.dynamicpage.CleanMyDev",
-                                           "CloudKit", "FamilyCircle", "GeoServices", "PassKit", "Metadata"],
+                                           "CloudKit", "FamilyCircle", "GeoServices", "PassKit", "Metadata",
+                                           "SiriEntityCache", "SharedImageCache", "GameStoreKit", "Animoji"],
                         excludedChildPrefixes: ["com.apple.", "PFScene", "com.crashlytics"], childOwnsBundleID: true),
             CleanupRule(id: "user-logs", title: "Journaux d'app",
                         explanation: "Journaux d'application.",

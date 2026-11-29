@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import SwiftUI
 
 enum SidebarDestination: Hashable {
     case overview
@@ -29,6 +30,10 @@ final class AppModel {
     var progressText = ""
     var scanningCategories: Set<CleanupCategory> = []
     private(set) var items: [String: CleanupItem] = [:]
+    /// Éléments vérifiés et gardés par l'utilisateur : hors des listes, des totaux et du bac.
+    private(set) var keptItems: [String: CleanupItem] = [:]
+    /// Mémoire des éléments gardés, d'une analyse à l'autre.
+    private(set) var keptEntries: [KeptEntry] = KeepStore.load()
     var selection: Set<String> = []
     private(set) var families: [ProjectFamily] = []
     private(set) var disk: DiskInfo? = DiskInfo.current()
@@ -54,14 +59,18 @@ final class AppModel {
     private(set) var uninstallJobs: [String: UninstallJob] = [:]
     /// Récapitulatif du panier affiché.
     var showingCart = false
-    var lastOutcome: OutcomeSummary?
     var restoreMessage: String?
+    /// Pastille de confirmation (fin de nettoyage, Corbeille vidée) : disparaît seule.
+    private(set) var toast: Toast?
+    /// Vidage de la Corbeille en cours.
+    private(set) var isEmptyingTrash = false
 
-    struct OutcomeSummary: Identifiable {
+    struct Toast: Identifiable, Equatable {
         let id = UUID()
-        var freed: Int64
-        var succeeded: Int
-        var failures: [(title: String, reason: String)]
+        var symbol: String
+        var title: String
+        var detail: String?
+        var isWarning = false
     }
 
     private var scanTask: Task<Void, Never>?
@@ -120,6 +129,59 @@ final class AppModel {
 
     func item(_ id: String) -> CleanupItem? { items[id] }
 
+    // MARK: Éléments gardés
+
+    func keptItems(in category: CleanupCategory?) -> [CleanupItem] {
+        keptItems.values.filter { category == nil || $0.category == category }.sorted { $0.size > $1.size }
+    }
+
+    func isKept(_ item: CleanupItem) -> Bool { keptItems[item.id] != nil }
+
+    private var keptKeys: Set<String> { Set(keptEntries.map(\.key)) }
+
+    /// L'utilisateur a vérifié l'élément et le garde : il disparaît, à cette analyse et aux suivantes.
+    func keep(_ item: CleanupItem) {
+        guard !isCleaning else { return }
+        keptEntries = KeepStore.adding(item, to: keptEntries)
+        KeepStore.save(keptEntries)
+        withAnimation {
+            items[item.id] = nil
+            keptItems[item.id] = item
+            selection.remove(item.id)
+            pruneFamilies(removedRoots: [])
+        }
+        persistScan()
+    }
+
+    /// L'élément revient dans les listes (s'il figure dans l'analyse affichée).
+    func unkeep(key: String) {
+        guard !isCleaning else { return }
+        keptEntries = KeepStore.removing(key: key, from: keptEntries)
+        KeepStore.save(keptEntries)
+        withAnimation {
+            for (id, item) in keptItems where KeepStore.key(for: item) == key {
+                keptItems[id] = nil
+                items[id] = item
+            }
+            pruneFamilies(removedRoots: [])
+        }
+        persistScan()
+    }
+
+    func unkeep(_ item: CleanupItem) { unkeep(key: KeepStore.key(for: item)) }
+
+    func unkeepAll() {
+        guard !isCleaning else { return }
+        keptEntries = []
+        KeepStore.save(keptEntries)
+        withAnimation {
+            for (id, item) in keptItems { items[id] = item }
+            keptItems = [:]
+            pruneFamilies(removedRoots: [])
+        }
+        persistScan()
+    }
+
     var allItems: [CleanupItem] { Array(items.values) }
 
     /// Projet auquel appartient chaque élément (artefacts, worktrees), pour le regroupement « Par projet ».
@@ -161,6 +223,9 @@ final class AppModel {
         for (id, item) in items where item.allPaths.contains(where: { $0.hasPrefix(root) }) {
             items[id] = nil
             selection.remove(id)
+        }
+        for (id, item) in keptItems where item.allPaths.contains(where: { $0.hasPrefix(root) }) {
+            keptItems[id] = nil
         }
         scannedVolumeKeys.remove(volume.key)
         pruneFamilies(removedRoots: families.flatMap(\.environments).map(\.path).filter { $0.hasPrefix(root) })
@@ -236,6 +301,7 @@ final class AppModel {
         isRestoredScan = false
         scanCancelled = false
         items = [:]
+        keptItems = [:]
         selection = []
         families = []
         scanningCategories = Set(CleanupCategory.allCases)
@@ -271,6 +337,9 @@ final class AppModel {
                 group.addTask {
                     ScanBatch(categories: [.largeFiles], items: LargeFileScanner.scan(progress: report), families: nil, partial: false)
                 }
+                group.addTask {
+                    ScanBatch(categories: [.installed], items: InstalledScanner.scan(progress: report), families: nil, partial: false)
+                }
                 for await batch in group {
                     self?.apply(batch)
                 }
@@ -286,12 +355,27 @@ final class AppModel {
     }
 
     private func apply(_ batch: ScanBatch) {
+        let kept = keptKeys
+        let ignored = AppSettings.ignoredFolders
         for item in batch.items {
+            // Dossier ignoré dans les Réglages : l'analyse fait comme s'il n'existait pas.
+            if AppSettings.isIgnored(item.allPaths, in: ignored) { continue }
+            // Un élément gardé par l'utilisateur reste à l'écart : ni listé, ni compté, ni coché.
+            if kept.contains(KeepStore.key(for: item)) {
+                if keptItems[item.id] == nil { keptItems[item.id] = item }
+                continue
+            }
             // En cas de doublon de chemin entre scanners, la première trouvaille l'emporte.
             if items[item.id] == nil { items[item.id] = item }
             if item.isPreselected && Preferences.shared.preselectsSafe { selection.insert(item.id) }
         }
-        if let families = batch.families { self.families = families }
+        if let families = batch.families {
+            self.families = families.compactMap { family in
+                var f = family
+                f.environments = f.environments.filter { !AppSettings.isIgnored([$0.path], in: ignored) }
+                return f.environments.isEmpty ? nil : f
+            }
+        }
         // Les catégories « IA » et « Xcode » reçoivent plusieurs lots : on ne les marque prêtes qu'à la fin.
         for category in batch.categories where !batch.partial { scanningCategories.remove(category) }
     }
@@ -310,8 +394,10 @@ final class AppModel {
     /// Reprend l'analyse du lancement précédent, sans ce qui a disparu du disque depuis.
     private func restoreLastScan() {
         guard ScanReport.outputDirectory == nil, let snapshot = ScanStore.load() else { return }
-        let present = ScanStore.stillPresent(snapshot.items)
+        let split = KeepStore.partition(ScanStore.stillPresent(snapshot.items), kept: keptKeys)
+        let present = split.shown
         items = Dictionary(present.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        keptItems = Dictionary(split.kept.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         selection = Preferences.shared.preselectsSafe ? Set(present.filter(\.isPreselected).map(\.id)) : []
         families = snapshot.families
         scannedVolumeKeys = Set(snapshot.volumeKeys)
@@ -322,7 +408,8 @@ final class AppModel {
 
     private func persistScan() {
         guard case let .finished(date) = phase, ScanReport.outputDirectory == nil else { return }
-        let snapshot = ScanSnapshot(date: date, items: Array(items.values), families: families,
+        // Les éléments gardés sont enregistrés aussi : « Ne plus garder » doit pouvoir les ramener après un relancement.
+        let snapshot = ScanSnapshot(date: date, items: Array(items.values) + Array(keptItems.values), families: families,
                                     volumeKeys: Array(scannedVolumeKeys))
         Task.detached(priority: .utility) { ScanStore.save(snapshot) }
     }
@@ -350,6 +437,7 @@ final class AppModel {
         guard !isScanning, !isCleaning else { return }
         ScanStore.clear()
         items = [:]
+        keptItems = [:]
         selection = []
         families = []
         scannedVolumeKeys = []
@@ -458,20 +546,97 @@ final class AppModel {
 
         history.insert(contentsOf: outcome.entries.reversed(), at: 0)
         HistoryStore.save(history)
-        lastOutcome = OutcomeSummary(freed: outcome.freed, succeeded: outcome.succeeded.count,
-                                     failures: outcome.failures.map { ($0.item.title, $0.reason) })
+        showToast(Self.cleanToast(for: outcome))
         isCleaning = false
         progressText = ""
         refreshSystemInfo()
     }
 
+    /// Texte de la pastille de fin de nettoyage. Les échecs sont détaillés dans l'Historique.
+    static func cleanToast(for outcome: CleanupOutcome) -> Toast {
+        let ignored = outcome.failures.count
+        let ignoredText = ignored > 0 ? "\(ignored) ignoré\(ignored > 1 ? "s" : "") · voir l'Historique" : nil
+        guard !outcome.succeeded.isEmpty else {
+            return Toast(symbol: "exclamationmark.circle.fill", title: "Rien n'a bougé", detail: ignoredText, isWarning: true)
+        }
+        let allTrashed = outcome.succeeded.allSatisfy { if case .trash = $0.method { true } else { false } }
+        let title = outcome.freed > 0
+            ? outcome.freed.formattedBytes + (allTrashed ? " à la Corbeille" : " libérés")
+            : "C'est fait"
+        return Toast(symbol: ignored > 0 ? "exclamationmark.circle.fill" : "checkmark.circle.fill",
+                     title: title, detail: ignoredText, isWarning: ignored > 0)
+    }
+
+    func showToast(_ toast: Toast) {
+        self.toast = toast
+        AccessibilityNotification.Announcement(toast.title + (toast.detail.map { ", " + $0 } ?? "")).post()
+        let id = toast.id
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(toast.isWarning ? 3.5 : 1.8))
+            // Une pastille plus récente reste affichée.
+            if self?.toast?.id == id { self?.toast = nil }
+        }
+    }
+
+    // MARK: Corbeille
+
+    /// Vide la Corbeille en passant par le Finder (`osascript`, hors du fil principal).
+    /// Pourquoi le Finder plutôt que FileManager sur ~/.Trash : pas besoin de l'Accès complet
+    /// au disque, les éléments verrouillés et les Corbeilles des disques externes (.Trashes)
+    /// sont gérés comme avec « Vider la Corbeille » du Finder. Seule l'autorisation
+    /// d'Automatisation (piloter le Finder) est demandée, une fois.
+    func emptyTrash() {
+        guard !isEmptyingTrash, !isCleaning else { return }
+        // Garde-fou : jamais pendant les tests, les fixtures ou le mode captures.
+        guard !Paths.isOverridden, ScanReport.outputDirectory == nil else { return }
+        isEmptyingTrash = true
+        let before = trashSize
+        Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) {
+                Shell.run("/usr/bin/osascript", ["-e", "tell application \"Finder\" to empty trash"], timeout: 600)
+            }.value
+            guard let self else { return }
+            self.isEmptyingTrash = false
+            if result.succeeded {
+                let freed = before.map { " · \($0.formattedBytes) libérés" } ?? ""
+                self.showToast(Toast(symbol: "checkmark.circle.fill", title: "Corbeille vidée" + freed))
+            } else if result.stderr.contains("-128") {
+                // Annulé dans le Finder : rien à signaler.
+            } else {
+                // -1743 : Automatisation refusée. Le Finder reste la voie de secours.
+                self.openTrash()
+                self.showToast(Toast(symbol: "exclamationmark.circle.fill", title: "Corbeille non vidée",
+                                     detail: result.stderr.contains("-1743")
+                                        ? "Autorisez CleanMyDev à piloter le Finder, ou videz-la depuis le Finder."
+                                        : "Videz-la depuis le Finder.",
+                                     isWarning: true))
+            }
+            self.refreshSystemInfo()
+            // APFS met à jour l'espace libre avec un léger retard.
+            try? await Task.sleep(for: .seconds(1.5))
+            self.refreshSystemInfo()
+        }
+    }
+
     /// Recalcule les projets après la disparition d'éléments ou d'environnements.
+    /// Un dossier vient d'être ignoré : ce qu'il contient quitte tout de suite les listes et le bac.
+    func dropIgnoredItems() {
+        let ignored = AppSettings.ignoredFolders
+        let gone = items.values.filter { AppSettings.isIgnored($0.allPaths, in: ignored) }.map(\.id)
+        let goneEnvs = families.flatMap(\.environments).map(\.path).filter { AppSettings.isIgnored([$0], in: ignored) }
+        guard !gone.isEmpty || !goneEnvs.isEmpty else { return }
+        for id in gone { items[id] = nil; selection.remove(id) }
+        pruneFamilies(removedRoots: goneEnvs)
+        persistScan()
+    }
+
     private func pruneFamilies(removedRoots: [String]) {
         families = families.map { family in
             var f = family
             f.environments = f.environments.map { env in
                 var e = env
-                e.itemIDs = e.itemIDs.filter { items[$0] != nil }
+                // Un élément gardé reste rattaché à son projet, pour revenir s'il n'est plus gardé.
+                e.itemIDs = e.itemIDs.filter { items[$0] != nil || keptItems[$0] != nil }
                 e.artifactsSize = e.itemIDs.compactMap { items[$0] }.filter { $0.ruleID.hasPrefix("artifact-") }.reduce(0) { $0 + $1.size }
                 return e
             }.filter { !removedRoots.contains($0.path) }

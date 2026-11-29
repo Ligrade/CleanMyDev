@@ -41,6 +41,7 @@ enum CleanupCategory: String, Codable, Sendable, CaseIterable, Identifiable {
     case projects
     case orphans
     case systemJunk
+    case installed
     case largeFiles
 
     var id: String { rawValue }
@@ -53,6 +54,7 @@ enum CleanupCategory: String, Codable, Sendable, CaseIterable, Identifiable {
         case .projects: "Projets & environnements"
         case .orphans: "Restes d'apps"
         case .systemJunk: "Caches & journaux"
+        case .installed: "Outils & polices"
         case .largeFiles: "Gros fichiers"
         }
     }
@@ -65,6 +67,7 @@ enum CleanupCategory: String, Codable, Sendable, CaseIterable, Identifiable {
         case .projects: "Dépôts, worktrees, copies et dépendances par projet"
         case .orphans: "Fichiers laissés par des apps désinstallées"
         case .systemJunk: "Caches d'apps, journaux, rapports de plantage"
+        case .installed: "Paquets Homebrew et polices que vous avez ajoutés"
         case .largeFiles: "Fichiers volumineux dans vos dossiers personnels"
         }
     }
@@ -77,6 +80,7 @@ enum CleanupCategory: String, Codable, Sendable, CaseIterable, Identifiable {
         case .projects: "folder.badge.gearshape"
         case .orphans: "puzzlepiece.extension"
         case .systemJunk: "doc.text.magnifyingglass"
+        case .installed: "wrench.and.screwdriver"
         case .largeFiles: "externaldrive"
         }
     }

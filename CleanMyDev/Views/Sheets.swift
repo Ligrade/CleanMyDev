@@ -86,6 +86,11 @@ struct CartSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var acknowledgedRisk = false
+    /// Résultat du dernier « Vérifier » : nil tant qu'on n'a rien vérifié ou que l'info est périmée.
+    @State private var checkResult: CheckResult?
+    @State private var isChecking = false
+
+    private enum CheckResult { case stillOpen, allClosed }
 
     var body: some View {
         let cart = model.cart
@@ -145,9 +150,26 @@ struct CartSheet: View {
                       systemImage: permanent.isEmpty ? "arrow.uturn.backward.circle" : "terminal")
                     .foregroundStyle(permanent.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
                 if !blockers.isEmpty {
-                    Label("Quittez d'abord \(blockers.joined(separator: ", ")) : sinon ces éléments seront ignorés.",
-                          systemImage: "exclamationmark.circle")
-                        .foregroundStyle(.orange)
+                    HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+                        Label("Quittez d'abord \(blockers.joined(separator: ", ")) : sinon ces éléments seront ignorés.",
+                              systemImage: "exclamationmark.circle")
+                            .foregroundStyle(.orange)
+                        Spacer(minLength: Theme.Space.s)
+                        if checkResult == .stillOpen {
+                            Text("Toujours ouvert").font(.caption).foregroundStyle(.secondary)
+                                .transition(.opacity)
+                        }
+                        Button { check() } label: {
+                            Label("Vérifier", systemImage: "arrow.clockwise")
+                                .symbolEffect(.rotate, value: isChecking)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Vérifier si l'app est maintenant fermée")
+                    }
+                } else if checkResult == .allClosed {
+                    Label("C'est fermé : tout sera nettoyé.", systemImage: "checkmark.circle")
+                        .foregroundStyle(.green)
+                        .transition(.opacity)
                 }
                 if !risky.isEmpty {
                     Toggle("J'ai vérifié les \(plural(risky.count, "élément")) à vérifier ou risqués", isOn: $acknowledgedRisk)
@@ -186,6 +208,24 @@ struct CartSheet: View {
         .frame(width: 600, height: 640)
         .background(.background)
         .onChange(of: cart.isEmpty) { _, empty in if empty { dismiss() } }
+        // L'app se ferme pendant que le bac est ouvert : on le dit, sans attendre un clic.
+        .onChange(of: blockers.isEmpty) { wasEmpty, isEmpty in
+            if !wasEmpty, isEmpty { withAnimation { checkResult = .allClosed } }
+        }
+    }
+
+    private func check() {
+        isChecking.toggle()
+        model.refreshRunningApps()
+        let cart = model.cart
+        let stillOpen = !(cart.items.flatMap { model.blockingApps(for: $0) } + cart.jobs.compactMap(blockingName)).isEmpty
+        withAnimation { checkResult = stillOpen ? .stillOpen : .allClosed }
+        if stillOpen {
+            Task {
+                try? await Task.sleep(for: .seconds(2.5))
+                withAnimation { if checkResult == .stillOpen { checkResult = nil } }
+            }
+        }
     }
 
     private func blockingName(_ job: UninstallJob) -> String? {
@@ -256,56 +296,35 @@ private struct JobRow: View {
 
 // MARK: Résultat
 
-struct OutcomeSheet: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    let outcome: AppModel.OutcomeSummary
+/// Pastille flottante façon HUD macOS : une coche, la place libérée, puis elle s'efface seule.
+struct ToastView: View {
+    let toast: AppModel.Toast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var appeared = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.l) {
-            HStack(spacing: Theme.Space.m) {
-                Image(systemName: outcome.failures.isEmpty ? "checkmark.circle" : "exclamationmark.circle")
-                    .font(.system(size: 36, weight: .light))
-                    .foregroundStyle(outcome.failures.isEmpty ? .green : .orange)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(outcome.freed > 0 ? "\(outcome.freed.formattedBytes) libérés" : "Nettoyage terminé")
-                        .font(.title2.weight(.semibold))
-                    Text(plural(outcome.succeeded, "élément traité", "éléments traités")
-                         + (outcome.failures.isEmpty ? "" : " · \(outcome.failures.count) ignoré\(outcome.failures.count > 1 ? "s" : "")"))
-                        .foregroundStyle(.secondary)
+        HStack(spacing: Theme.Space.m) {
+            Image(systemName: toast.symbol)
+                .font(.system(size: 26, weight: .regular))
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(.white, toast.isWarning ? Color.orange : Color.green)
+                .symbolEffect(.bounce, options: .nonRepeating, value: reduceMotion ? false : appeared)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(toast.title)
+                    .font(.headline.monospacedDigit())
+                if let detail = toast.detail {
+                    Text(detail).font(.callout).foregroundStyle(.secondary)
                 }
             }
-            if !outcome.failures.isEmpty {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Theme.Space.s) {
-                        ForEach(Array(outcome.failures.enumerated()), id: \.offset) { _, failure in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(failure.title).font(.callout.weight(.semibold))
-                                Text(failure.reason).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: 200)
-            }
-            Text("Ces éléments sont dans la Corbeille. Videz-la pour récupérer l'espace, ou restaurez-les depuis l'Historique.")
-                .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Button("Ouvrir la Corbeille") { model.openTrash() }
-                Button("Historique") {
-                    model.destination = .history
-                    dismiss()
-                }
-                Spacer()
-                Button("OK") { dismiss() }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Theme.accent)
-                    .keyboardShortcut(.defaultAction)
-            }
+            .fixedSize()
         }
-        .padding(Theme.Space.xl)
-        .frame(width: 480)
+        .padding(.leading, Theme.Space.l)
+        .padding(.trailing, Theme.Space.xl)
+        .padding(.vertical, Theme.Space.m)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.separator.opacity(0.6), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.12), radius: 18, y: 6)
+        .accessibilityElement(children: .combine)
+        .onAppear { appeared = true }
     }
 }

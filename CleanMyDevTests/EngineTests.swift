@@ -488,3 +488,127 @@ final class VirtualizationMonitorTests: XCTestCase {
         XCTAssertFalse(tasks.contains { $0.name == "Machine QEMU" })
     }
 }
+
+final class KeepStoreTests: XCTestCase {
+    private func item(_ id: String, path: String?, extra: [String] = []) -> CleanupItem {
+        CleanupItem(id: id, title: "Titre " + id, detail: "", path: path, size: 1_000, safety: .review,
+                    category: .largeFiles, group: "", method: .trash, ruleID: "test", lastModified: nil,
+                    protectedReason: nil, additionalPaths: extra)
+    }
+
+    func testKeyUsesPathsNotIdentifier() {
+        let a = item("large|uuid-1", path: "/Users/x/Movies/film.mov")
+        let b = item("large|uuid-2", path: "/Users/x/Movies/film.mov")
+        XCTAssertEqual(KeepStore.key(for: a), KeepStore.key(for: b))
+        // Chemins multiples : l'ordre ne change pas la clé.
+        let c = item("c", path: "/b", extra: ["/a"])
+        let d = item("d", path: "/a", extra: ["/b"])
+        XCTAssertEqual(KeepStore.key(for: c), KeepStore.key(for: d))
+        // Sans chemin (runtime de simulateur) : l'identifiant.
+        XCTAssertEqual(KeepStore.key(for: item("sim-runtime|X", path: nil)), "sim-runtime|X")
+    }
+
+    func testAddRemoveAndPersist() throws {
+        let fixture = try Fixture()
+        let url = URL(fileURLWithPath: fixture.root + "/kept.json")
+        XCTAssertTrue(KeepStore.load(from: url).isEmpty)
+        let film = item("film", path: "/Users/x/Movies/film.mov")
+        var entries = KeepStore.adding(film, to: [])
+        entries = KeepStore.adding(film, to: entries)
+        XCTAssertEqual(entries.count, 1, "pas de doublon")
+        entries = KeepStore.adding(item("rt", path: nil), to: entries)
+        KeepStore.save(entries, to: url)
+
+        let loaded = KeepStore.load(from: url)
+        XCTAssertEqual(loaded.map(\.key), ["rt", "/Users/x/Movies/film.mov"])
+        XCTAssertEqual(loaded.last?.title, "Titre film")
+
+        let removed = KeepStore.removing(key: "/Users/x/Movies/film.mov", from: loaded)
+        KeepStore.save(removed, to: url)
+        XCTAssertEqual(KeepStore.load(from: url).map(\.key), ["rt"])
+    }
+
+    func testPartitionHidesKeptItemsAtNextScan() {
+        let kept: Set<String> = ["/Users/x/Movies/film.mov"]
+        // Nouvelle analyse : nouvel identifiant, même chemin.
+        let items = [item("new-id", path: "/Users/x/Movies/film.mov"), item("other", path: "/Users/x/Movies/autre.mov")]
+        let split = KeepStore.partition(items, kept: kept)
+        XCTAssertEqual(split.shown.map(\.id), ["other"])
+        XCTAssertEqual(split.kept.map(\.id), ["new-id"])
+    }
+}
+
+final class EssentialsTests: XCTestCase {
+    func testNewestRuntimePerPlatformIsNeverProposed() {
+        let runtimes = [
+            SimRuntime(id: "ios-26", runtimeID: "com.apple.CoreSimulator.SimRuntime.iOS-26-4", platform: "com.apple.platform.iphonesimulator",
+                       version: "26.4", size: 1, deletable: true),
+            SimRuntime(id: "ios-27-1", runtimeID: "com.apple.CoreSimulator.SimRuntime.iOS-27-1", platform: "com.apple.platform.iphonesimulator",
+                       version: "27.1", size: 1, deletable: true),
+            SimRuntime(id: "ios-27-0", runtimeID: "com.apple.CoreSimulator.SimRuntime.iOS-27-0", platform: "com.apple.platform.iphonesimulator",
+                       version: "27.0", size: 1, deletable: true),
+            // Plateforme absente : déduite de l'identifiant du runtime.
+            SimRuntime(id: "watch-11", runtimeID: "com.apple.CoreSimulator.SimRuntime.watchOS-11-0", platform: "",
+                       version: "11.0", size: 1, deletable: true),
+            SimRuntime(id: "watch-12", runtimeID: "com.apple.CoreSimulator.SimRuntime.watchOS-12-0", platform: "",
+                       version: "12.0", size: 1, deletable: true),
+            // Fourni par Xcode : simctl refuse de le retirer.
+            SimRuntime(id: "tv-old", runtimeID: "com.apple.CoreSimulator.SimRuntime.tvOS-17-0", platform: "com.apple.platform.appletvsimulator",
+                       version: "17.0", size: 1, deletable: false),
+            SimRuntime(id: "tv-new", runtimeID: "com.apple.CoreSimulator.SimRuntime.tvOS-27-0", platform: "com.apple.platform.appletvsimulator",
+                       version: "27.0", size: 1, deletable: true),
+        ]
+        let proposed = Set(XcodeScanner.proposedRuntimes(runtimes).map(\.id))
+        XCTAssertEqual(proposed, ["ios-26", "ios-27-0", "watch-11"])
+    }
+
+    func testAppleServiceCachesAreNotProposed() throws {
+        let fixture = try Fixture()
+        fixture.write("Library/Caches/SiriEntityCache/data", bytes: 2_000_000)
+        fixture.write("Library/Caches/com.apple.Safari/data", bytes: 2_000_000)
+        fixture.write("Library/Caches/com.example.app/data", bytes: 2_000_000)
+        let rule = RuleCatalog.systemRules().first { $0.id == "user-caches" }!
+        let found = RuleScanner.scan(rule: rule, home: fixture.home).map(\.title)
+        XCTAssertEqual(found, ["com.example.app"])
+    }
+}
+
+final class InstalledScannerTests: XCTestCase {
+    func testHomebrewLeavesAndOrphans() {
+        let formulae = [
+            InstalledScanner.Formula(name: "gh", onRequest: true, dependencies: [], installed: nil),
+            InstalledScanner.Formula(name: "python@3.13", onRequest: true, dependencies: ["openssl@3"], installed: nil),
+            InstalledScanner.Formula(name: "openssl@3", onRequest: false, dependencies: [], installed: nil),
+            // Demandée, mais une autre formule en dépend : ce n'est pas une « feuille ».
+            InstalledScanner.Formula(name: "sqlite", onRequest: true, dependencies: [], installed: nil),
+            InstalledScanner.Formula(name: "gdal", onRequest: true, dependencies: ["sqlite"], installed: nil),
+            // Reste d'un paquet désinstallé.
+            InstalledScanner.Formula(name: "libold", onRequest: false, dependencies: [], installed: nil),
+        ]
+        let (leaves, orphans) = InstalledScanner.classify(formulae)
+        XCTAssertEqual(Set(leaves.map(\.name)), ["gh", "python@3.13", "gdal"])
+        XCTAssertEqual(orphans.map(\.name), ["libold"])
+    }
+
+    func testFontsAreListedPerFamilyAndCleanable() throws {
+        let f = try Fixture()
+        f.write("Library/Fonts/Salium.ttf")
+        f.write("Library/Fonts/notes.txt")
+        let items = InstalledScanner.fontItems(home: f.home)
+        XCTAssertEqual(items.map(\.title), ["Salium"])
+        XCTAssertEqual(items.first?.category, .installed)
+        let guardrail = PathGuard(home: f.home, extraAllowedRoots: [])
+        if case let .refused(reason) = guardrail.check(f.home + "/Library/Fonts/Salium.ttf") {
+            XCTFail("Une police de la session doit pouvoir partir à la Corbeille : \(reason)")
+        }
+    }
+
+    func testIgnoredFolders() {
+        let ignored = ["/Users/x/Movies", "/Volumes/SSD/Archives/"]
+        XCTAssertTrue(AppSettings.isIgnored(["/Users/x/Movies"], in: ignored))
+        XCTAssertTrue(AppSettings.isIgnored(["/Users/x/Movies/film.mkv"], in: ignored))
+        XCTAssertTrue(AppSettings.isIgnored(["/a", "/Volumes/SSD/Archives/x.zip"], in: ignored))
+        XCTAssertFalse(AppSettings.isIgnored(["/Users/x/Movies2/film.mkv"], in: ignored))
+        XCTAssertFalse(AppSettings.isIgnored(["/Users/x/Movies"], in: []))
+    }
+}

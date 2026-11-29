@@ -23,11 +23,13 @@ enum RiskFilter: String, CaseIterable, Identifiable {
     case safe = "Sans risque"
     case review = "À vérifier"
     case dangerous = "Risqué"
+    /// Les éléments que l'utilisateur a vérifiés et gardés, pour les revoir.
+    case kept = "Déjà vérifiés"
     var id: String { rawValue }
 
     func accepts(_ item: CleanupItem) -> Bool {
         switch self {
-        case .all: true
+        case .all, .kept: true
         case .safe: item.safety == .safe
         case .review: item.safety == .review
         case .dangerous: item.safety == .dangerous

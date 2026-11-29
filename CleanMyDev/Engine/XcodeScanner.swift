@@ -2,8 +2,37 @@ import Foundation
 
 /// Simulateurs et runtimes, via `xcrun simctl` (jamais de suppression manuelle :
 /// device_set.plist serait désynchronisé, et les runtimes sont protégés par SIP).
+/// Un runtime de simulateur installé (`xcrun simctl runtime list -j`).
+struct SimRuntime: Sendable, Hashable {
+    var id: String
+    var runtimeID: String
+    var platform: String
+    var version: String
+    var size: Int64
+    var deletable: Bool
+
+    /// Plateforme pour regrouper : l'identifiant fourni, sinon le préfixe du runtime (« iOS », « watchOS »…).
+    var platformKey: String {
+        if !platform.isEmpty { return platform }
+        let label = XcodeScanner.runtimeLabel(runtimeID)
+        return label.split(separator: " ").first.map(String.init) ?? label
+    }
+}
+
 enum XcodeScanner {
     static let xcrun = "/usr/bin/xcrun"
+
+    /// Runtimes à proposer. Exclus, car indispensables ou impossibles à nettoyer :
+    /// - le runtime le plus récent de chaque plateforme : c'est celui du Xcode installé, sans lui on ne
+    ///   peut plus lancer d'app dans le simulateur (il faudrait le re-télécharger aussitôt) ;
+    /// - les runtimes non supprimables (fournis par Xcode lui-même) : `simctl` refuse de les retirer.
+    /// Les anciens runtimes restent proposés : ce sont des téléchargements en plus.
+    static func proposedRuntimes(_ runtimes: [SimRuntime]) -> [SimRuntime] {
+        let newest = Set(Dictionary(grouping: runtimes, by: \.platformKey).compactMap { _, list in
+            list.max { $0.version.compare($1.version, options: .numeric) == .orderedAscending }?.id
+        })
+        return runtimes.filter { $0.deletable && !newest.contains($0.id) }
+    }
 
     struct Device: Sendable {
         var udid: String
@@ -84,31 +113,26 @@ enum XcodeScanner {
         if out.succeeded, let data = out.stdout.data(using: .utf8),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] {
             let usage = Dictionary(grouping: devices, by: \.runtime).mapValues(\.count)
-            struct RT { var id: String; var runtimeID: String; var platform: String; var version: String; var size: Int64; var deletable: Bool }
-            let runtimes: [RT] = json.compactMap { key, value in
+            let runtimes: [SimRuntime] = json.compactMap { key, value in
                 let runtimeID = value["runtimeIdentifier"] as? String ?? ""
-                return RT(id: value["identifier"] as? String ?? key, runtimeID: runtimeID,
-                          platform: value["platformIdentifier"] as? String ?? "",
-                          version: value["version"] as? String ?? "",
-                          size: (value["sizeBytes"] as? NSNumber)?.int64Value ?? 0,
-                          deletable: value["deletable"] as? Bool ?? true)
+                return SimRuntime(id: value["identifier"] as? String ?? key, runtimeID: runtimeID,
+                                  platform: value["platformIdentifier"] as? String ?? "",
+                                  version: value["version"] as? String ?? "",
+                                  size: (value["sizeBytes"] as? NSNumber)?.int64Value ?? 0,
+                                  deletable: value["deletable"] as? Bool ?? true)
             }
-            let newestByPlatform = Dictionary(grouping: runtimes, by: \.platform).compactMapValues { list in
-                list.max { $0.version.compare($1.version, options: .numeric) == .orderedAscending }?.id
-            }
-            for rt in runtimes {
+            for rt in proposedRuntimes(runtimes) {
                 let label = rt.runtimeID.isEmpty ? rt.version : runtimeLabel(rt.runtimeID)
                 let used = usage[rt.runtimeID] ?? 0
-                var parts = [used == 0 ? "Aucun simulateur ne l'utilise" : "\(used) simulateur(s) l'utilisent"]
-                if newestByPlatform[rt.platform] == rt.id { parts.append("version la plus récente") }
-                parts.append("re-téléchargeable depuis Xcode")
+                let parts = [used == 0 ? "Aucun simulateur ne l'utilise" : plural(used, "simulateur") + (used > 1 ? " l'utilisent" : " l'utilise"),
+                             "ancienne version, re-téléchargeable depuis Xcode"]
                 items.append(CleanupItem(
                     id: "sim-runtime|" + rt.id, title: "Runtime " + label, detail: parts.joined(separator: " · "),
                     path: nil, size: rt.size, safety: used == 0 ? .review : .dangerous, category: .xcode,
                     group: "Runtimes de simulateur",
                     method: .command(executable: xcrun, arguments: ["simctl", "runtime", "delete", rt.id]),
                     ruleID: "sim-runtime", lastModified: nil,
-                    protectedReason: rt.deletable ? nil : "Runtime fourni par Xcode (non supprimable)",
+                    protectedReason: nil,
                     owningBundleIDs: RuleCatalog.simulator + RuleCatalog.xcode, regenerable: true))
             }
         }

@@ -46,7 +46,7 @@ struct ProjectsView: View {
                 if model.families.isEmpty {
                     EmptyCategoryView(category: .projects)
                 } else {
-                    ContentUnavailableView("Aucun projet ne correspond", systemImage: "line.3.horizontal.decrease.circle")
+                    NothingHereView(detail: search.isEmpty ? "Aucun projet dans ce filtre." : "Aucun projet ne correspond à la recherche.")
                 }
             } else {
                 ScrollView {
@@ -61,6 +61,8 @@ struct ProjectsView: View {
                 }
             }
         }
+        // Le contenu reste ancré en haut, quel que soit le filtre choisi.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(.background)
         .searchable(text: $search, placement: .toolbar, prompt: "Chercher un projet")
         .navigationTitle("Projets & environnements")

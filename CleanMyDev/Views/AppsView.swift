@@ -9,10 +9,10 @@ struct AppsView: View {
     var body: some View {
         HStack(spacing: 0) {
             appList
-                .frame(minWidth: 230, idealWidth: 290, maxWidth: 320)
+                .frame(minWidth: 250, idealWidth: 300, maxWidth: 340)
             Divider()
             detail
-                .frame(minWidth: 440, maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(.background)
         .navigationTitle("Applications")
@@ -43,7 +43,7 @@ struct AppsView: View {
     private var appList: some View {
         @Bindable var u = model.uninstaller
         return VStack(spacing: 0) {
-            HStack(spacing: 8) {
+            HStack(spacing: Theme.Space.s) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Rechercher une app", text: $u.search).textFieldStyle(.plain)
                 Picker("Tri", selection: $u.sort) {
@@ -53,9 +53,12 @@ struct AppsView: View {
                 .pickerStyle(.menu)
                 .frame(width: 112)
             }
-            .padding(Theme.Space.s + 2)
+            .padding(.horizontal, Theme.Space.m)
+            .padding(.vertical, Theme.Space.s + 2)
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .padding(Theme.Space.m)
+            .padding(.horizontal, Theme.Space.l)
+            .padding(.top, Theme.Space.l)
+            .padding(.bottom, Theme.Space.s)
 
             if u.isLoading && u.apps.isEmpty {
                 Spacer()
@@ -68,6 +71,9 @@ struct AppsView: View {
                     }
                 }
                 .listStyle(.inset)
+                // Un peu d'air sur les bords : la barre de défilement ne touche plus les tailles.
+                .contentMargins(.horizontal, Theme.Space.s, for: .scrollContent)
+                .contentMargins(.vertical, Theme.Space.s, for: .scrollContent)
             }
             if let error = u.dropError {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -109,10 +115,10 @@ private struct AppRow: View {
     var inCart = false
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: Theme.Space.m) {
             Image(nsImage: NSWorkspace.shared.icon(forFile: app.path))
-                .resizable().frame(width: 30, height: 30)
-            VStack(alignment: .leading, spacing: 1) {
+                .resizable().frame(width: 32, height: 32)
+            VStack(alignment: .leading, spacing: 3) {
                 Text(app.name).lineLimit(1)
                 Text(app.lastUsed.map { "Ouverte " + $0.relativeFrench } ?? app.bundleID)
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -127,7 +133,8 @@ private struct AppRow: View {
                 ProgressView().controlSize(.mini)
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, Theme.Space.s - 2)
+        .padding(.trailing, Theme.Space.s)
     }
 }
 
@@ -262,6 +269,8 @@ private struct AppDetail: View {
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .layoutPriority(1)
                 Spacer(minLength: Theme.Space.s)
                 Button {
                     u.toggleCart()

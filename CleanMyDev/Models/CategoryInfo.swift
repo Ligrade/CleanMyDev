@@ -74,6 +74,11 @@ extension CleanupCategory {
                 what: "Caches des apps, journaux et rapports de plantage. macOS et les apps les écrivent en continu.",
                 nature: .temporary,
                 ifCleaned: "Ils se recréent au besoin. Une app peut se lancer un peu plus lentement la première fois.")
+        case .installed:
+            CategoryInfo(
+                what: "Les outils installés avec Homebrew (formules et apps « cask ») et les polices ajoutées à votre session. Seuls ceux que vous avez installés vous-même sont listés : les dépendances encore utiles et les polices de macOS n'apparaissent pas.",
+                nature: .personal,
+                ifCleaned: "Un paquet désinstallé se réinstalle avec brew install, mais un script ou un projet qui s'en sert cessera de marcher d'ici là. Une police mise à la Corbeille disparaît des menus des apps. La désinstallation Homebrew est définitive, sans Corbeille.")
         case .largeFiles:
             CategoryInfo(
                 what: "Les fichiers les plus lourds de vos dossiers personnels : vidéos, images disque, archives, exports.",

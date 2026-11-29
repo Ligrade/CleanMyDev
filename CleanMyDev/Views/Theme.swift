@@ -41,6 +41,7 @@ enum Theme {
         case .projects: Color(red: 0.22, green: 0.70, blue: 0.56)
         case .orphans: Color(red: 0.90, green: 0.42, blue: 0.46)
         case .systemJunk: Color(red: 0.52, green: 0.57, blue: 0.66)
+        case .installed: Color(red: 0.36, green: 0.62, blue: 0.70)
         case .largeFiles: Color(red: 0.84, green: 0.68, blue: 0.20)
         }
     }

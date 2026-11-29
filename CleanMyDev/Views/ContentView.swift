@@ -2,6 +2,8 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var confirmEmptyTrash = false
 
     var body: some View {
         @Bindable var model = model
@@ -20,7 +22,20 @@ struct ContentView: View {
                 case .history: HistoryView()
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            // Pastille de confirmation, au-dessus du bac, sans bloquer les clics.
+            .overlay(alignment: .bottom) {
+                ZStack {
+                    if let toast = model.toast {
+                        ToastView(toast: toast)
+                            .id(toast.id)
+                            .transition(reduceMotion ? .opacity : .scale(scale: 0.88).combined(with: .opacity))
+                    }
+                }
+                .padding(.bottom, Theme.Space.xxl)
+                .allowsHitTesting(false)
+                .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.35, bounce: 0.3), value: model.toast?.id)
+            }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if showsCartBar { CartBar() }
             }
@@ -34,12 +49,33 @@ struct ContentView: View {
                         .help("Analyser le Mac (⌘R)")
                         .disabled(model.isCleaning)
                 }
+                Button("Vider la Corbeille", systemImage: model.trashSize == 0 ? "trash" : "trash.fill") {
+                    confirmEmptyTrash = true
+                }
+                .help(trashHelp)
+                // Taille inconnue (sans Accès complet au disque) : le bouton reste utilisable.
+                .disabled(model.trashSize == 0 || model.isEmptyingTrash || model.isCleaning)
             }
+        }
+        .confirmationDialog("Vider la Corbeille ?", isPresented: $confirmEmptyTrash, titleVisibility: .visible) {
+            Button("Vider la Corbeille", role: .destructive) { model.emptyTrash() }
+        } message: {
+            Text(trashMessage)
         }
         // Chaque écran porte déjà son titre : pas de doublon dans la barre d'outils.
         .toolbar(removing: .title)
         .sheet(isPresented: $model.showingCart) { CartSheet() }
-        .sheet(item: $model.lastOutcome) { OutcomeSheet(outcome: $0) }
+    }
+
+    private var trashHelp: String {
+        if model.trashSize == 0 { return "La Corbeille est vide" }
+        return "Vider la Corbeille" + (model.trashSize.map { " · \($0.formattedBytes)" } ?? "")
+    }
+
+    private var trashMessage: String {
+        let size = model.trashSize.map { "Ses \($0.formattedBytes) seront effacés définitivement." }
+            ?? "Son contenu sera effacé définitivement."
+        return size + " Ce qui s'y trouve ne pourra plus être remis en place depuis l'Historique."
     }
 
     /// Le bac reste au même endroit dès qu'il y a quelque chose à montrer.
@@ -124,7 +160,7 @@ struct SidebarView: View {
         }
     }
 
-    private static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.3"
+    private static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.4"
 
     private func diskRow(name: String, symbol: String, available: Int64, used: Int64, total: Int64,
                          tint: Color, dimmed: Bool = false) -> some View {

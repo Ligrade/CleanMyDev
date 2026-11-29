@@ -25,7 +25,7 @@
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>CleanMyDev peut ouvrir Finder pour afficher les éléments analysés.</string>
+	<string>CleanMyDev pilote le Finder pour afficher les éléments analysés et vider la Corbeille.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Réalisation : Driss, DynamicPage</string>
 </dict>

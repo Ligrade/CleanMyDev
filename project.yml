@@ -8,7 +8,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "0.1.3"
+    MARKETING_VERSION: "0.1.4"
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGN_IDENTITY: "BoostMyMac Dev (local)"
     CODE_SIGN_STYLE: Manual
@@ -30,7 +30,7 @@ targets:
         LSApplicationCategoryType: public.app-category.utilities
         LSMinimumSystemVersion: "$(MACOSX_DEPLOYMENT_TARGET)"
         NSHumanReadableCopyright: "Réalisation : Driss, DynamicPage"
-        NSAppleEventsUsageDescription: "CleanMyDev peut ouvrir Finder pour afficher les éléments analysés."
+        NSAppleEventsUsageDescription: "CleanMyDev pilote le Finder pour afficher les éléments analysés et vider la Corbeille."
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: fr.dynamicpage.CleanMyDev

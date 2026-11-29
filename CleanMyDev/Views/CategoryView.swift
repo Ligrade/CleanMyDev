@@ -32,22 +32,24 @@ struct ItemBrowser: View {
             if visible.isEmpty {
                 if !hasAnything {
                     EmptyCategoryView(category: scope)
+                } else if risk == .kept && search.isEmpty {
+                    NothingHereView(symbol: "checkmark.circle", detail: "Les éléments que vous gardez apparaissent ici.")
                 } else {
-                    ContentUnavailableView("Aucun élément ne correspond", systemImage: "line.3.horizontal.decrease.circle",
-                                           description: Text("Changez les filtres ou la recherche."))
+                    NothingHereView(detail: "Changez les filtres ou la recherche.")
                 }
             } else {
                 List {
                     ForEach(groups, id: \.name) { group in
                         if group.name.isEmpty {
-                            ForEach(group.items) { ItemRow(item: $0, showsCategory: scope == nil) }
+                            ForEach(group.items) { ItemRow(item: $0, showsCategory: scope == nil, isKept: risk == .kept) }
                         } else {
                             Section {
                                 if !collapsed.contains(group.name) {
-                                    ForEach(group.items) { ItemRow(item: $0, showsCategory: scope == nil && grouping != .category) }
+                                    ForEach(group.items) { ItemRow(item: $0, showsCategory: scope == nil && grouping != .category, isKept: risk == .kept) }
                                 }
                             } header: {
-                                GroupHeader(name: group.name, items: group.items, isCollapsed: collapsed.contains(group.name)) {
+                                GroupHeader(name: group.name, items: group.items, isCollapsed: collapsed.contains(group.name),
+                                            showsCheckbox: risk != .kept) {
                                     if collapsed.contains(group.name) { collapsed.remove(group.name) } else { collapsed.insert(group.name) }
                                 }
                             }
@@ -58,14 +60,17 @@ struct ItemBrowser: View {
                 .scrollContentBackground(.hidden)
             }
         }
+        // Le contenu reste ancré en haut, quel que soit le filtre choisi.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(.background)
         .searchable(text: $search, placement: .toolbar, prompt: "Rechercher")
         .navigationTitle(scope?.title ?? "Tout le classement")
     }
 
     /// Sans rien à classer, les tris et filtres n'ont pas lieu d'être.
+    /// Les éléments gardés comptent : sans eux, le filtre « Déjà vérifiés » deviendrait inaccessible.
     private var hasAnything: Bool {
-        !(scope.map { model.items(in: $0).isEmpty } ?? model.items.isEmpty)
+        !(scope.map { model.items(in: $0).isEmpty } ?? model.items.isEmpty) || !model.keptItems(in: scope).isEmpty
     }
 
     private func header(_ visible: [CleanupItem]) -> some View {
@@ -91,14 +96,14 @@ struct ItemBrowser: View {
                 pickers
                 Spacer(minLength: Theme.Space.m)
                 visibleCount(visible)
-                binMenu(visible)
+                if risk != .kept { binMenu(visible) }
             }
             VStack(alignment: .leading, spacing: Theme.Space.s) {
                 HStack(spacing: Theme.Space.s) { pickers }
                 HStack(spacing: Theme.Space.s) {
                     visibleCount(visible)
                     Spacer(minLength: Theme.Space.m)
-                    binMenu(visible)
+                    if risk != .kept { binMenu(visible) }
                 }
             }
         }
@@ -113,7 +118,11 @@ struct ItemBrowser: View {
         }
         .fixedSize()
         Picker("Risque", selection: $risk) {
-            ForEach(RiskFilter.allCases) { Text($0.rawValue).tag($0) }
+            ForEach(RiskFilter.allCases.filter { $0 != .kept }) { Text($0.rawValue).tag($0) }
+            if !model.keptItems(in: scope).isEmpty || risk == .kept {
+                Divider()
+                Text(RiskFilter.kept.rawValue).tag(RiskFilter.kept)
+            }
         }
         .labelsHidden()
         .fixedSize()
@@ -160,7 +169,7 @@ struct ItemBrowser: View {
     }
 
     private var visibleItems: [CleanupItem] {
-        let base = scope.map { model.items(in: $0) } ?? model.allItems
+        let base = risk == .kept ? model.keptItems(in: scope) : (scope.map { model.items(in: $0) } ?? model.allItems)
         let filtered = base.filter { item in
             risk.accepts(item) && disk.accepts(item) && (search.isEmpty || matches(item))
         }
@@ -214,10 +223,11 @@ struct GroupHeader: View {
     let name: String
     let items: [CleanupItem]
     let isCollapsed: Bool
+    var showsCheckbox = true
     let toggle: () -> Void
 
     var body: some View {
-        let selectable = items.filter(\.isSelectable)
+        let selectable = showsCheckbox ? items.filter(\.isSelectable) : []
         let selectedCount = selectable.filter { model.selection.contains($0.id) }.count
         HStack(spacing: Theme.Space.s) {
             Button(action: toggle) {
@@ -236,6 +246,7 @@ struct GroupHeader: View {
             )) { EmptyView() }
                 .toggleStyle(.checkbox)
                 .disabled(selectable.isEmpty)
+                .opacity(showsCheckbox ? 1 : 0)
                 .help(selectedCount == 0 ? "Tout mettre dans le bac" : "Tout retirer du bac")
             Text(name).font(.headline).foregroundStyle(.primary).lineLimit(1)
             Text(selectedCount > 0 ? "\(selectedCount)/\(items.count)" : "\(items.count)")
@@ -253,6 +264,8 @@ struct ItemRow: View {
     @Environment(AppModel.self) private var model
     let item: CleanupItem
     var showsCategory = false
+    /// Ligne du filtre « Déjà vérifiés » : pas de case, « Ne plus garder » à la place de « Garder ».
+    var isKept = false
     @State private var hovering = false
 
     var body: some View {
@@ -260,7 +273,8 @@ struct ItemRow: View {
         HStack(alignment: .top, spacing: Theme.Space.m) {
             Toggle(isOn: Binding(get: { model.selection.contains(item.id) }, set: { _ in model.toggle(item) })) { EmptyView() }
                 .toggleStyle(.checkbox)
-                .disabled(!item.isSelectable)
+                .disabled(!item.isSelectable || isKept)
+                .opacity(isKept ? 0 : 1)
                 .padding(.top, 1)
                 .accessibilityLabel("Bac : " + item.title)
             VStack(alignment: .leading, spacing: 3) {
@@ -297,26 +311,34 @@ struct ItemRow: View {
                 if let date = item.lastModified {
                     Text(date.relativeFrench).font(.caption).foregroundStyle(.tertiary)
                 }
-                if item.path != nil {
-                    Button { model.reveal(item) } label: { Image(systemName: "arrow.up.forward.app") }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(.secondary)
-                        .help("Afficher dans le Finder")
-                        .opacity(hovering ? 1 : 0)
-                        .accessibilityLabel("Afficher dans le Finder")
+                HStack(spacing: Theme.Space.s) {
+                    if item.path != nil {
+                        Button { model.reveal(item) } label: { Image(systemName: "arrow.up.forward.app") }
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(.secondary)
+                            .help("Afficher dans le Finder")
+                            .accessibilityLabel("Afficher dans le Finder")
+                    }
+                    keepButton
                 }
+                .opacity(hovering ? 1 : 0)
             }
         }
         .padding(.vertical, 6)
-        .opacity(item.isSelectable ? 1 : 0.6)
+        .opacity(item.isSelectable || isKept ? 1 : 0.6)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture(count: 2) { model.reveal(item) }
         .contextMenu {
-            if item.isSelectable {
+            if item.isSelectable && !isKept {
                 Button(model.selection.contains(item.id) ? "Retirer du bac" : "Mettre dans le bac") { model.toggle(item) }
-                Divider()
             }
+            if isKept {
+                Button("Ne plus garder") { model.unkeep(item) }
+            } else {
+                Button("Garder") { model.keep(item) }
+            }
+            Divider()
             if item.path != nil {
                 Button("Afficher dans le Finder") { model.reveal(item) }
                 Button("Copier le chemin") {
@@ -326,6 +348,19 @@ struct ItemRow: View {
             }
             Text("Méthode : " + item.method.label)
         }
+    }
+
+    /// « Garder » : vérifié, à conserver, ne revient plus. « Ne plus garder » le ramène dans les listes.
+    private var keepButton: some View {
+        Button {
+            if isKept { model.unkeep(item) } else { model.keep(item) }
+        } label: {
+            Image(systemName: isKept ? "arrow.uturn.backward" : "checkmark.seal")
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
+        .help(isKept ? "Ne plus garder : l'élément revient dans les listes" : "Garder : vérifié, il ne sera plus proposé")
+        .accessibilityLabel(isKept ? "Ne plus garder" : "Garder")
     }
 }
 
@@ -348,11 +383,37 @@ struct EmptyCategoryView: View {
                     .controlSize(.large)
                     .padding(.top, Theme.Space.xs)
             } else {
-                Image(systemName: "checkmark.circle").font(.system(size: 40, weight: .light)).foregroundStyle(.green)
-                Text("Rien à nettoyer ici").font(.title3.weight(.semibold))
-                if let category { Text(category.subtitle).foregroundStyle(.secondary) }
+                NothingHereView(detail: category?.subtitle)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// État vide léger : un petit symbole, « Rien à voir ici. », une ligne au besoin.
+/// Placé en haut de la zone, il ne fait pas bouger l'écran quand on change de filtre.
+struct NothingHereView: View {
+    var symbol = "tray"
+    var detail: String?
+
+    var body: some View {
+        VStack(spacing: Theme.Space.s) {
+            Image(systemName: symbol)
+                .font(.system(size: 34, weight: .light))
+                .foregroundStyle(.tertiary)
+                .padding(.bottom, Theme.Space.xs)
+            Text("Rien à voir ici.")
+                .font(.headline)
+                .foregroundStyle(.secondary)
+            if let detail {
+                Text(detail)
+                    .font(.callout)
+                    .foregroundStyle(.tertiary)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .padding(.top, Theme.Space.xxl * 2)
+        .padding(.horizontal, Theme.Space.xl)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 }

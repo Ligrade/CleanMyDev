@@ -66,7 +66,7 @@ enum ScanReport {
             let shots: [(String, SidebarDestination)] = [
                 ("1-vue-ensemble", .overview), ("2-projets", .category(.projects)), ("3-ia-claude", .category(.aiTools)),
                 ("4-xcode", .category(.xcode)), ("5-caches-dev", .category(.devCaches)), ("6-restes-apps", .category(.orphans)),
-                ("7-historique", .history), ("8-applications", .apps), ("9-tout-le-classement", .all),
+                ("7-historique", .history), ("8-applications", .apps), ("9-tout-le-classement", .all), ("22-outils-polices", .category(.installed)),
             ]
             model.uninstaller.reload()
             while model.uninstaller.apps.isEmpty { try? await Task.sleep(for: .milliseconds(200)) }
@@ -83,7 +83,7 @@ enum ScanReport {
             model.destination = .overview
             await snapshot(model: model, to: directory + "/11-vue-ensemble-sombre.png", dark: true)
             // Fenêtre à sa largeur minimale : rien ne doit s'écraser.
-            for (name, destination) in [("12-etroit-applications", SidebarDestination.apps), ("13-etroit-classement", .all), ("14-etroit-projets", .category(.projects))] {
+            for (name, destination) in [("11b-etroit-vue-ensemble", SidebarDestination.overview), ("12-etroit-applications", .apps), ("13-etroit-classement", .all), ("14-etroit-projets", .category(.projects))] {
                 model.destination = destination
                 await snapshot(model: model, to: directory + "/\(name).png", dark: true, width: 980)
             }
@@ -92,6 +92,22 @@ enum ScanReport {
             await snapshot(model: model, to: directory + "/16-simulateurs-en-cours.png")
             await snapshot(AnyView(CategoryInfoCard(category: .projects).background(.background)), size: NSSize(width: 320, height: 300), to: directory + "/17-fiche-projets.png")
             await snapshot(AnyView(SettingsView().environment(model)), size: NSSize(width: 600, height: 560), to: directory + "/15-reglages.png")
+            // Gros fichiers (ligne « Garder ») et état vide léger, rendu seul.
+            model.destination = .category(.largeFiles)
+            await snapshot(model: model, to: directory + "/20-gros-fichiers.png")
+            await snapshot(AnyView(NothingHereView(detail: "Changez les filtres ou la recherche.").background(.background)),
+                           size: NSSize(width: 600, height: 320), to: directory + "/21-etat-vide.png")
+            // Pastilles de confirmation, rendues seules (aucun nettoyage ni vidage réel).
+            let toasts: [(String, AppModel.Toast, Bool)] = [
+                ("30-pastille-nettoyage", AppModel.Toast(symbol: "checkmark.circle.fill", title: "4,08 Go à la Corbeille"), false),
+                ("31-pastille-ignores", AppModel.Toast(symbol: "exclamationmark.circle.fill", title: "3,2 Go à la Corbeille",
+                                                       detail: "2 ignorés · voir l'Historique", isWarning: true), false),
+                ("32-pastille-corbeille-sombre", AppModel.Toast(symbol: "checkmark.circle.fill", title: "Corbeille vidée · 12,4 Go libérés"), true),
+            ]
+            for (name, toast, dark) in toasts {
+                await snapshot(AnyView(ToastView(toast: toast).padding(40).frame(maxWidth: .infinity, maxHeight: .infinity).background(.background)),
+                               size: NSSize(width: 520, height: 180), to: directory + "/\(name).png", dark: dark)
+            }
             NSApp.terminate(nil)
         }
     }

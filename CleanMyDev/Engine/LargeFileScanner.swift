@@ -10,6 +10,7 @@ enum LargeFileScanner {
                      progress: (@Sendable (String) -> Void)? = nil) -> [CleanupItem] {
         var items: [CleanupItem] = []
         let guardrail = PathGuard(home: home)
+        let ignored = AppSettings.ignoredFolders
         let volumes = Paths.isOverridden ? Volumes.mounted().map(\.path) : Volumes.enabledRoots
         let allRoots = roots.map { Paths.expand($0, home: home) } + volumes
         for root in allRoots where Paths.isDirectory(root) && !Paths.isSymlink(root) {
@@ -32,7 +33,8 @@ enum LargeFileScanner {
                         fts_set(fts, entry, FTS_SKIP)
                         continue
                     }
-                    if skipped.contains(name) || name == "steamapps" || name.hasSuffix(".app") || name.hasSuffix(".photoslibrary") {
+                    if skipped.contains(name) || name == "steamapps" || name.hasSuffix(".app") || name.hasSuffix(".photoslibrary")
+                        || AppSettings.isIgnored([path], in: ignored) {
                         fts_set(fts, entry, FTS_SKIP)
                     }
                     continue
