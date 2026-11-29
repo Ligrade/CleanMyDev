@@ -28,7 +28,7 @@ enum OrphanScanner {
     static let ignoredPrefixes = [
         "com.apple.", "group.com.apple.", "apple", "systemgroup.", "com.openssh.", "org.mozilla.crashreporter",
         "com.microsoft.autoupdate", "com.google.keystone", "com.google.googleupdater", "com.adobe.",
-        "com.anthropic.claude", "fr.dynamicpage.boostmymac", "com.crashlytics", "io.sentry", "com.segment",
+        "com.anthropic.claude", "fr.dynamicpage.cleanmydev", "com.crashlytics", "io.sentry", "com.segment",
         "com.plausiblelabs", "org.sparkle-project", "com.github.sparkle", "com.macpaw.", "net.whatsapp",
         "pbs", "com.bjango", "keychain", "loginwindow",
         // SDK, outils en ligne de commande et réglages système : pas d'app à associer.

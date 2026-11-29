@@ -12,7 +12,7 @@ struct ScanSnapshot: Codable, Sendable {
 
 enum ScanStore {
     static var fileURL: URL {
-        let base = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/BoostMyMac")
+        let base = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/CleanMyDev")
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         return base.appendingPathComponent(Paths.isOverridden ? "last-scan-test.json" : "last-scan.json")
     }

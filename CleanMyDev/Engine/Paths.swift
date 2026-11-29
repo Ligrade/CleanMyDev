@@ -1,17 +1,17 @@
 import Foundation
 
-/// Résolution des chemins. `BOOSTMYMAC_HOME` permet de pointer l'app vers un dossier
+/// Résolution des chemins. `CLEANMYDEV_HOME` permet de pointer l'app vers un dossier
 /// de test (fixtures) au lieu du vrai dossier personnel.
 enum Paths {
     static var home: String {
-        if let override = ProcessInfo.processInfo.environment["BOOSTMYMAC_HOME"], !override.isEmpty {
+        if let override = ProcessInfo.processInfo.environment["CLEANMYDEV_HOME"], !override.isEmpty {
             return (override as NSString).standardizingPath
         }
         return NSHomeDirectory()
     }
 
     static var isOverridden: Bool {
-        ProcessInfo.processInfo.environment["BOOSTMYMAC_HOME"].map { !$0.isEmpty } ?? false
+        ProcessInfo.processInfo.environment["CLEANMYDEV_HOME"].map { !$0.isEmpty } ?? false
     }
 
     static func expand(_ path: String, home: String = Paths.home) -> String {

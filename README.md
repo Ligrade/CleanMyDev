@@ -1,21 +1,21 @@
 <p align="center">
-  <img src="BoostMyMac/Resources/Assets.xcassets/AppIcon.appiconset/icon_128x128@2x.png" width="128" alt="Icône de BoostMyMac">
+  <img src="CleanMyDev/Resources/Assets.xcassets/AppIcon.appiconset/icon_128x128@2x.png" width="128" alt="Icône de CleanMyDev">
 </p>
 
-<h1 align="center">BoostMyMac</h1>
+<h1 align="center">CleanMyDev</h1>
 
 <p align="center">
   Le nettoyeur de disque pour les développeurs sur Mac.<br>
   Caches, dépendances, worktrees, données des outils d'IA : récupérez de l'espace sans casser un projet.
 </p>
 
-<p align="center">macOS 26+ · SwiftUI · version 0.1.1 · by Ligrade</p>
+<p align="center">macOS 26+ · SwiftUI · version 0.1.2 · by Ligrade</p>
 
 ---
 
 ## Pourquoi
 
-Un Mac de développeur se remplit tout seul : `node_modules`, DerivedData, simulateurs, caches npm ou Cargo, worktrees créés par les agents, copies d'un même projet. Les nettoyeurs généralistes ne savent pas ce qui peut partir. BoostMyMac, si : il lit l'état git de chaque projet, reconnaît les données de Claude Code et explique chaque élément avant de le proposer.
+Un Mac de développeur se remplit tout seul : `node_modules`, DerivedData, simulateurs, caches npm ou Cargo, worktrees créés par les agents, copies d'un même projet. Les nettoyeurs généralistes ne savent pas ce qui peut partir. CleanMyDev, si : il lit l'état git de chaque projet, reconnaît les données de Claude Code et explique chaque élément avant de le proposer.
 
 ## Ce que fait l'app
 
@@ -50,27 +50,27 @@ brew install xcodegen
 ```
 
 ```bash
-xcodegen generate && xcodebuild -project BoostMyMac.xcodeproj -scheme BoostMyMac -derivedDataPath build build
+xcodegen generate && xcodebuild -project CleanMyDev.xcodeproj -scheme CleanMyDev -derivedDataPath build build
 ```
 
 ```bash
-open build/Build/Products/Debug/BoostMyMac.app
+open build/Build/Products/Debug/CleanMyDev.app
 ```
 
-Pour tout analyser, accordez l'**Accès complet au disque** à BoostMyMac dans Réglages Système › Confidentialité et sécurité. L'app reste utilisable sans, mais certains dossiers ne seront pas lus.
+Pour tout analyser, accordez l'**Accès complet au disque** à CleanMyDev dans Réglages Système › Confidentialité et sécurité. L'app reste utilisable sans, mais certains dossiers ne seront pas lus.
 
 ## Développement
 
 Lancer les tests :
 
 ```bash
-xcodebuild -project BoostMyMac.xcodeproj -scheme BoostMyMac -derivedDataPath build test
+xcodebuild -project CleanMyDev.xcodeproj -scheme CleanMyDev -derivedDataPath build test
 ```
 
 Analyse en lecture seule avec captures de chaque écran et un rapport texte, sans rien supprimer :
 
 ```bash
-build/Build/Products/Debug/BoostMyMac.app/Contents/MacOS/BoostMyMac --scan-report ~/Desktop/rapport-boostmymac
+build/Build/Products/Debug/CleanMyDev.app/Contents/MacOS/CleanMyDev --scan-report ~/Desktop/rapport-cleanmydev
 ```
 
 Régénérer l'icône (1024 px, à redimensionner ensuite dans `AppIcon.appiconset`) :
@@ -83,11 +83,11 @@ swift tools/make-icon.swift icon-1024.png
 
 | Dossier | Contenu |
 |---|---|
-| `BoostMyMac/Engine` | Scanners, calcul des tailles, nettoyage, désinstallation, planification du bac |
-| `BoostMyMac/App` | Modèles d'état (`AppModel`, `UninstallerModel`), classement, rapport d'analyse |
-| `BoostMyMac/Views` | Écrans SwiftUI et jetons de design (`Theme.swift`) |
-| `BoostMyMac/Models` | Types partagés : éléments, catégories, niveaux de risque |
-| `BoostMyMacTests` | Tests du moteur |
+| `CleanMyDev/Engine` | Scanners, calcul des tailles, nettoyage, désinstallation, planification du bac |
+| `CleanMyDev/App` | Modèles d'état (`AppModel`, `UninstallerModel`), classement, rapport d'analyse |
+| `CleanMyDev/Views` | Écrans SwiftUI et jetons de design (`Theme.swift`) |
+| `CleanMyDev/Models` | Types partagés : éléments, catégories, niveaux de risque |
+| `CleanMyDevTests` | Tests du moteur |
 | `tools` | Génération de l'icône |
 
 Les choix de produit sont décrits dans [PRODUCT.md](PRODUCT.md), ceux d'interface dans [DESIGN.md](DESIGN.md).

@@ -44,7 +44,7 @@ struct DashboardView: View {
                 .accessibilityHidden(true)
             Text("Libérez de l'espace sans casser vos projets")
                 .font(.largeTitle.weight(.semibold))
-            Text("BoostMyMac lit votre Mac sans rien toucher : caches de dev, worktrees de Claude, dépendances, restes d'apps. Chaque trouvaille est expliquée et classée par risque. Vous choisissez ce qui part, et tout passe par la Corbeille.")
+            Text("CleanMyDev lit votre Mac sans rien toucher : caches de dev, worktrees de Claude, dépendances, restes d'apps. Chaque trouvaille est expliquée et classée par risque. Vous choisissez ce qui part, et tout passe par la Corbeille.")
                 .font(.title3)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: 640, alignment: .leading)
@@ -370,7 +370,7 @@ struct FullDiskAccessBanner: View {
                 .foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Accès complet au disque non accordé").font(.headline)
-                Text("Sans lui, la Corbeille, les conteneurs d'apps et certains caches restent invisibles. Ajoutez BoostMyMac dans Réglages Système › Confidentialité et sécurité › Accès complet au disque, puis relancez l'app. Déjà cochée ? Retirez-la avec « – », ajoutez-la de nouveau, puis relancez.")
+                Text("Sans lui, la Corbeille, les conteneurs d'apps et certains caches restent invisibles. Ajoutez CleanMyDev dans Réglages Système › Confidentialité et sécurité › Accès complet au disque, puis relancez l'app. Déjà cochée ? Retirez-la avec « – », ajoutez-la de nouveau, puis relancez.")
                     .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack {

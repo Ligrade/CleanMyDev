@@ -1,6 +1,6 @@
 import Foundation
 
-/// Un disque externe branché (SSD, disque USB…) que BoostMyMac peut analyser.
+/// Un disque externe branché (SSD, disque USB…) que CleanMyDev peut analyser.
 struct VolumeInfo: Identifiable, Sendable, Hashable {
     var path: String
     var name: String
@@ -27,11 +27,11 @@ enum Volumes {
         "Backups.backupdb", "System", "Library", "Applications", "Users", "private", "usr", "bin", "sbin", "cores",
     ]
 
-    /// Volumes locaux, modifiables, hors disque de démarrage. Vide en mode test (BOOSTMYMAC_HOME)
-    /// sauf si BOOSTMYMAC_VOLUMES liste des dossiers (séparés par « : »).
+    /// Volumes locaux, modifiables, hors disque de démarrage. Vide en mode test (CLEANMYDEV_HOME)
+    /// sauf si CLEANMYDEV_VOLUMES liste des dossiers (séparés par « : »).
     static func mounted() -> [VolumeInfo] {
         if Paths.isOverridden {
-            let list = ProcessInfo.processInfo.environment["BOOSTMYMAC_VOLUMES"] ?? ""
+            let list = ProcessInfo.processInfo.environment["CLEANMYDEV_VOLUMES"] ?? ""
             return list.split(separator: ":").map(String.init).filter(Paths.isDirectory).map {
                 VolumeInfo(path: $0, name: ($0 as NSString).lastPathComponent, key: $0, total: 0, available: 0, isEnabled: true)
             }

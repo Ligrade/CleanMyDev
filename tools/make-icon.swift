@@ -1,4 +1,4 @@
-// Génère l'icône de BoostMyMac : dégradé violet, anneau d'espace libéré, disque interne du Mac au centre.
+// Génère l'icône de CleanMyDev : dégradé violet, anneau d'espace libéré, disque interne du Mac au centre.
 // Anneau et disque en blanc.
 // Usage : swift tools/make-icon.swift <sortie-1024.png>
 import AppKit

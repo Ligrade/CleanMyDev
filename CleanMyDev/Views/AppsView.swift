@@ -94,7 +94,7 @@ struct AppsView: View {
                     .font(.system(size: 44, weight: .light))
                     .foregroundStyle(Theme.accent)
                 Text("Désinstaller proprement").font(.title2.weight(.semibold))
-                Text("Choisissez une app ou glissez-la ici. BoostMyMac retrouve ses préférences, caches, conteneurs et agents de lancement sur le disque interne. Mettez-la dans le bac : l'app et toutes ses traces partent ensemble.")
+                Text("Choisissez une app ou glissez-la ici. CleanMyDev retrouve ses préférences, caches, conteneurs et agents de lancement sur le disque interne. Mettez-la dans le bac : l'app et toutes ses traces partent ensemble.")
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: 420)

@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Mode diagnostic : `BoostMyMac --scan-report <dossier>` lance une analyse en lecture seule,
+/// Mode diagnostic : `CleanMyDev --scan-report <dossier>` lance une analyse en lecture seule,
 /// écrit un résumé texte et des captures de l'interface rendues hors écran, puis quitte.
 /// Aucun nettoyage n'est jamais effectué dans ce mode.
 @MainActor

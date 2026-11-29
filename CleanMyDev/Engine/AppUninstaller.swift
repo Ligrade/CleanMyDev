@@ -75,7 +75,7 @@ enum AppUninstaller {
                             size: nil, lastUsed: lastUsed)
     }
 
-    /// Garde-fou propre aux apps : une vraie .app du disque interne, hors système, ni Apple, ni BoostMyMac.
+    /// Garde-fou propre aux apps : une vraie .app du disque interne, hors système, ni Apple, ni CleanMyDev.
     static func checkBundle(_ rawPath: String, home: String = Paths.home) -> PathGuard.Verdict {
         let path = (rawPath as NSString).standardizingPath
         guard path.hasSuffix(".app") else { return .refused("Ce n'est pas une application.") }
@@ -91,8 +91,8 @@ enum AppUninstaller {
         }
         guard let id = Bundle(path: path)?.bundleIdentifier?.lowercased() else { return .refused("App sans identifiant.") }
         if id.hasPrefix("com.apple.") { return .refused("App Apple : elle fait partie de macOS.") }
-        if id == Bundle.main.bundleIdentifier?.lowercased() || id == "fr.dynamicpage.boostmymac" {
-            return .refused("BoostMyMac ne se désinstalle pas lui-même.")
+        if id == Bundle.main.bundleIdentifier?.lowercased() || id == "fr.dynamicpage.cleanmydev" {
+            return .refused("CleanMyDev ne se désinstalle pas lui-même.")
         }
         return .allowed
     }

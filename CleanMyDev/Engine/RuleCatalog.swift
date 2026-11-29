@@ -335,7 +335,7 @@ enum RuleCatalog {
                         explanation: "Cache d'application, recréé au besoin.",
                         category: .systemJunk, group: "Caches d'apps", safety: .safe,
                         paths: ["~/Library/Caches"], expansion: .children,
-                        excludedChildren: ["com.apple.nsurlsessiond", "BoostMyMac", "fr.dynamicpage.BoostMyMac",
+                        excludedChildren: ["com.apple.nsurlsessiond", "CleanMyDev", "fr.dynamicpage.CleanMyDev",
                                            "CloudKit", "FamilyCircle", "GeoServices", "PassKit", "Metadata"],
                         excludedChildPrefixes: ["com.apple.", "PFScene", "com.crashlytics"], childOwnsBundleID: true),
             CleanupRule(id: "user-logs", title: "Journaux d'app",

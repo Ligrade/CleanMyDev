@@ -228,7 +228,7 @@ private struct AboutSettings: View {
         VStack(spacing: Theme.Space.m) {
             Image(nsImage: NSApp.applicationIconImage)
                 .resizable().frame(width: 96, height: 96)
-            Text("BoostMyMac").font(.title2.weight(.semibold))
+            Text("CleanMyDev").font(.title2.weight(.semibold))
             Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "–")")
                 .foregroundStyle(.secondary)
             Text("Le nettoyeur de disque pour les développeurs sur Mac.")

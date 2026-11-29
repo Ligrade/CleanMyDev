@@ -1,5 +1,5 @@
 import XCTest
-@testable import BoostMyMac
+@testable import CleanMyDev
 
 /// Faux dossier personnel jetable, pour ne jamais toucher aux vraies données.
 final class Fixture {
@@ -9,7 +9,7 @@ final class Fixture {
     let testTrash: String
 
     init() throws {
-        let base = (NSTemporaryDirectory() as NSString).appendingPathComponent("BoostMyMacTests-" + UUID().uuidString)
+        let base = (NSTemporaryDirectory() as NSString).appendingPathComponent("CleanMyDevTests-" + UUID().uuidString)
         root = (base as NSString).resolvingSymlinksInPath
         home = root + "/home"
         outside = root + "/outside"

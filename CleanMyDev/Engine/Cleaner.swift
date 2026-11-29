@@ -164,10 +164,10 @@ enum Cleaner {
     }
 }
 
-/// Historique persistant des nettoyages (~/Library/Application Support/BoostMyMac/history.json).
+/// Historique persistant des nettoyages (~/Library/Application Support/CleanMyDev/history.json).
 enum HistoryStore {
     static var fileURL: URL {
-        let base = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/BoostMyMac")
+        let base = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/CleanMyDev")
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         return base.appendingPathComponent(Paths.isOverridden ? "history-test.json" : "history.json")
     }

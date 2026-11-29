@@ -1,4 +1,4 @@
-name: BoostMyMac
+name: CleanMyDev
 options:
   bundleIdPrefix: fr.dynamicpage
   developmentLanguage: fr
@@ -8,7 +8,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "0.1.1"
+    MARKETING_VERSION: "0.1.2"
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGN_IDENTITY: "BoostMyMac Dev (local)"
     CODE_SIGN_STYLE: Manual
@@ -16,45 +16,45 @@ settings:
     ENABLE_HARDENED_RUNTIME: NO
     SWIFT_STRICT_CONCURRENCY: complete
 targets:
-  BoostMyMac:
+  CleanMyDev:
     type: application
     platform: macOS
     sources:
-      - path: BoostMyMac
+      - path: CleanMyDev
     info:
-      path: BoostMyMac/Resources/Info.plist
+      path: CleanMyDev/Resources/Info.plist
       properties:
-        CFBundleDisplayName: BoostMyMac
+        CFBundleDisplayName: CleanMyDev
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSApplicationCategoryType: public.app-category.utilities
         LSMinimumSystemVersion: "$(MACOSX_DEPLOYMENT_TARGET)"
         NSHumanReadableCopyright: "Réalisation : Driss, DynamicPage"
-        NSAppleEventsUsageDescription: "BoostMyMac peut ouvrir Finder pour afficher les éléments analysés."
+        NSAppleEventsUsageDescription: "CleanMyDev peut ouvrir Finder pour afficher les éléments analysés."
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: fr.dynamicpage.BoostMyMac
+        PRODUCT_BUNDLE_IDENTIFIER: fr.dynamicpage.CleanMyDev
         ENABLE_APP_SANDBOX: NO
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-  BoostMyMacTests:
+  CleanMyDevTests:
     type: bundle.unit-test
     platform: macOS
     sources:
-      - path: BoostMyMacTests
+      - path: CleanMyDevTests
     dependencies:
-      - target: BoostMyMac
+      - target: CleanMyDev
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
         BUNDLE_LOADER: "$(TEST_HOST)"
-        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/BoostMyMac.app/Contents/MacOS/BoostMyMac"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/CleanMyDev.app/Contents/MacOS/CleanMyDev"
 schemes:
-  BoostMyMac:
+  CleanMyDev:
     build:
       targets:
-        BoostMyMac: all
-        BoostMyMacTests: [test]
+        CleanMyDev: all
+        CleanMyDevTests: [test]
     test:
       targets:
-        - BoostMyMacTests
+        - CleanMyDevTests

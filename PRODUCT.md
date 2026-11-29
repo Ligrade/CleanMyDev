@@ -36,7 +36,7 @@ Spécialisé « dev et IA » plutôt que nettoyeur généraliste. L'app comprend
 
 ## Brand Commitments
 
-- Nom : BoostMyMac. Signature « by Ligrade », affichée sous les disques avec la version.
+- Nom : CleanMyDev. Signature « by Ligrade », affichée sous les disques avec la version.
 - Icône : carré arrondi en dégradé violet-bleu, anneau et disque interne du Mac en blanc (`tools/make-icon.swift`).
 - Exigence de l'auteur : sobriété et précision d'une page produit Apple, aucun effet « généré par IA ».
 

@@ -1,4 +1,4 @@
-# BoostMyMac — plan produit (v0.1)
+# CleanMyDev — plan produit (v0.1)
 
 Nettoyeur macOS natif (SwiftUI, macOS 26+), pensé pour les développeurs qui travaillent avec Claude Code et des outils de dev.
 Synthèse d'un atelier de 4 agents (écosystème dev, Claude/IA, Mac général, produit/architecture), mesures faites en lecture seule sur ce Mac.
@@ -46,8 +46,8 @@ Synthèse d'un atelier de 4 agents (écosystème dev, Claude/IA, Mac général, 
 ## Architecture
 
 ```
-BoostMyMac/
-  App/        BoostMyMacApp, AppModel (@MainActor @Observable)
+CleanMyDev/
+  App/        CleanMyDevApp, AppModel (@MainActor @Observable)
   Models/     Safety, CleanupCategory, CleanupMethod, CleanupItem, HistoryEntry
   Engine/     Paths, PathGuard, SizeCalculator (fts), Shell (Process sans shell, timeout)
               RuleCatalog + RuleScanner (règles déclaratives)
@@ -56,10 +56,10 @@ BoostMyMac/
               XcodeScanner (simctl : simulateurs, runtimes)
               OrphanScanner, LargeFileScanner, Cleaner + HistoryStore, DiskInfo, FullDiskAccess
   Views/      Sidebar, Dashboard, ItemList, Projects, History, Settings, ConfirmSheet
-BoostMyMacTests/  PathGuard, tailles, glob, familles, worktrees, nettoyage sur fixtures
+CleanMyDevTests/  PathGuard, tailles, glob, familles, worktrees, nettoyage sur fixtures
 ```
 
-`BOOSTMYMAC_HOME=/chemin/fixtures` pointe toute l'app vers un faux dossier personnel pour tester sans risque.
+`CLEANMYDEV_HOME=/chemin/fixtures` pointe toute l'app vers un faux dossier personnel pour tester sans risque.
 
 ## V1 (cette version)
 Tout ce qui précède, sauf les points V2.
