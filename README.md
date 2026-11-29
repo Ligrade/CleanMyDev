@@ -9,7 +9,7 @@
   Caches, dépendances, worktrees, données des outils d'IA : récupérez de l'espace sans casser un projet.
 </p>
 
-<p align="center">macOS 26+ · SwiftUI · version 0.1.2 · by Ligrade</p>
+<p align="center">macOS 26+ · SwiftUI · version 0.1.3 · by Ligrade</p>
 
 ---
 
@@ -50,11 +50,11 @@ brew install xcodegen
 ```
 
 ```bash
-xcodegen generate && xcodebuild -project CleanMyDev.xcodeproj -scheme CleanMyDev -derivedDataPath build build
+xcodegen generate && xcodebuild -project CleanMyDev.xcodeproj -scheme CleanMyDev -derivedDataPath build.noindex build
 ```
 
 ```bash
-open build/Build/Products/Debug/CleanMyDev.app
+open build.noindex/Build/Products/Debug/CleanMyDev.app
 ```
 
 Pour tout analyser, accordez l'**Accès complet au disque** à CleanMyDev dans Réglages Système › Confidentialité et sécurité. L'app reste utilisable sans, mais certains dossiers ne seront pas lus.
@@ -64,13 +64,13 @@ Pour tout analyser, accordez l'**Accès complet au disque** à CleanMyDev dans R
 Lancer les tests :
 
 ```bash
-xcodebuild -project CleanMyDev.xcodeproj -scheme CleanMyDev -derivedDataPath build test
+xcodebuild -project CleanMyDev.xcodeproj -scheme CleanMyDev -derivedDataPath build.noindex test
 ```
 
 Analyse en lecture seule avec captures de chaque écran et un rapport texte, sans rien supprimer :
 
 ```bash
-build/Build/Products/Debug/CleanMyDev.app/Contents/MacOS/CleanMyDev --scan-report ~/Desktop/rapport-cleanmydev
+build.noindex/Build/Products/Debug/CleanMyDev.app/Contents/MacOS/CleanMyDev --scan-report ~/Desktop/rapport-cleanmydev
 ```
 
 Régénérer l'icône (1024 px, à redimensionner ensuite dans `AppIcon.appiconset`) :
