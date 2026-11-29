@@ -8,7 +8,7 @@ struct RunningView: View {
     var body: some View {
         let tasks = model.runningTasks
         VStack(spacing: 0) {
-            ScreenHeader(title: "Simulateurs en cours",
+            ScreenHeader(title: "Simulateurs / émulateurs en cours",
                          subtitle: "Simulateurs, émulateurs et machines virtuelles qui tournent en arrière-plan",
                          symbol: "play.rectangle.on.rectangle") {
                 if !tasks.isEmpty {
@@ -46,7 +46,7 @@ struct RunningView: View {
             }
         }
         .background(.background)
-        .navigationTitle("Simulateurs en cours")
+        .navigationTitle("Simulateurs / émulateurs en cours")
         .task { await model.refreshRunningTasks() }
         .confirmationDialog(confirmTitle, isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
                             presenting: confirming) { task in

@@ -120,11 +120,17 @@ struct FamilyCard: View {
                         .rotationEffect(.degrees(isExpanded ? 90 : 0))
                         .foregroundStyle(.secondary)
                         .frame(width: 12)
-                    Text(String(family.name.prefix(1)).uppercased())
-                        .font(.system(size: 16, weight: .semibold, design: .rounded))
-                        .foregroundStyle(Theme.color(for: .projects))
-                        .frame(width: 34, height: 34)
-                        .background(Theme.color(for: .projects).opacity(0.14), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    // Un dossier marqué de l'initiale du projet.
+                    ZStack {
+                        Image(systemName: "folder.fill")
+                            .font(.system(size: 30))
+                            .foregroundStyle(Theme.color(for: .projects).gradient)
+                        Text(String(family.name.prefix(1)).uppercased())
+                            .font(.system(size: 13, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .offset(y: 2)
+                    }
+                    .frame(width: 34, height: 34)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 8) {
                             Text(family.name).font(.headline)

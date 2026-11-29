@@ -21,14 +21,12 @@ struct DashboardView: View {
                     storage
                     principles
                 } else {
-                    storage
-                    recommended
-                    categories
+                    cards
                 }
             }
             .padding(.horizontal, Theme.Space.xxl)
             .padding(.vertical, Theme.Space.xl + 4)
-            .frame(maxWidth: 900)
+            .frame(maxWidth: 1100)
             .frame(maxWidth: .infinity)
         }
         .background(.background)
@@ -65,8 +63,8 @@ struct DashboardView: View {
                       "Les éléments vont à la Corbeille et reviennent en un clic depuis l'Historique. Les rares commandes définitives sont signalées.")
             principle("lock.shield", "Votre travail est protégé",
                       "Un projet ou un worktree avec du travail non commité ou non poussé ne peut pas être coché. La mémoire de Claude Code n'est jamais touchée.")
-            principle("checkmark.circle", "Seul le sans-risque est coché d'office",
-                      "Ce qui se régénère tout seul part dans le bac. Le reste attend votre décision.")
+            principle("checkmark.circle", "Rien n'est coché d'office",
+                      "Le sans-risque est signalé en vert. Vous choisissez ce qui part dans le bac.")
         }
     }
 
@@ -86,30 +84,23 @@ struct DashboardView: View {
 
     // MARK: En-tête
 
-    /// Un état factuel du Mac (l'espace libre), jamais ce qui « pourrait » partir.
     private var header: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.xs) {
-            Text("Votre Mac")
-                .font(.title3.weight(.medium))
-                .foregroundStyle(.secondary)
-            Text(model.disk.map { "\($0.available.formattedBytes) libres" } ?? "Vue d'ensemble")
-                .font(.largeTitle.weight(.semibold).monospacedDigit())
-                .contentTransition(.numericText())
-            HStack(alignment: .center, spacing: Theme.Space.m) {
+        HStack(alignment: .center, spacing: Theme.Space.m) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Votre Mac").font(.largeTitle.weight(.semibold))
                 HStack(spacing: Theme.Space.s) {
                     if model.isScanning { ProgressView().controlSize(.small) }
                     Text(statusText)
                         .foregroundStyle(model.volumesChangedSinceScan && !model.isScanning ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
                         .lineLimit(1)
                 }
-                Spacer(minLength: Theme.Space.m)
-                Button { model.scanAll() } label: {
-                    Label(model.isScanning ? "Analyse…" : "Analyser à nouveau", systemImage: "arrow.clockwise")
-                }
-                .controlSize(.large)
-                .disabled(model.isScanning || model.isCleaning)
             }
-            .padding(.top, Theme.Space.s)
+            Spacer(minLength: Theme.Space.m)
+            Button { model.scanAll() } label: {
+                Label(model.isScanning ? "Analyse…" : "Analyser à nouveau", systemImage: "arrow.clockwise")
+            }
+            .controlSize(.large)
+            .disabled(model.isScanning || model.isCleaning)
         }
     }
 
@@ -159,43 +150,221 @@ struct DashboardView: View {
         }
     }
 
-    // MARK: Recommandé
+    // MARK: Les trois cartes
 
-    private var recommended: some View {
-        // Ce qui peut partir tout de suite d'abord ; ce qui attend qu'une app soit quittée ensuite.
-        let ranked = Ranking.recommendations(from: model.items.values, limit: 40)
-        let picks = Array((ranked.filter { model.blockingApps(for: $0).isEmpty } + ranked.filter { !model.blockingApps(for: $0).isEmpty }).prefix(5))
-        return Group {
-            if !picks.isEmpty {
-                VStack(alignment: .leading, spacing: Theme.Space.m) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text("Par où commencer").font(.title3.weight(.semibold))
-                        Spacer()
-                        Button("Tout le classement") { model.destination = .all }.buttonStyle(.link)
-                    }
-                    GroupedBlock {
-                        ForEach(Array(picks.enumerated()), id: \.element.id) { index, item in
-                            if index > 0 { BlockDivider(leading: 52) }
-                            RecommendationRow(item: item)
-                        }
+    /// Les trois choses à savoir, côte à côte ; empilées quand la fenêtre est étroite.
+    private var cards: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: Theme.Space.l) { storageCard; purgeCard; categoriesCard }
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: Theme.Space.l) { storageCard; purgeCard; categoriesCard }
+        }
+    }
+
+    private var storageCard: some View {
+        OverviewCard(title: "Stockage", symbol: "internaldrive", tint: Theme.accent) {
+            BigFigure(value: model.disk?.available.formattedBytes ?? "—", caption: "libres sur ce Mac")
+            VStack(alignment: .leading, spacing: Theme.Space.m) {
+                if let disk = model.disk {
+                    MiniDisk(name: disk.volumeName, available: disk.available, used: disk.used, total: disk.total,
+                             reclaimable: model.reclaimable(onVolume: nil), tint: Theme.accent)
+                }
+                ForEach(model.volumes) { volume in
+                    MiniDisk(name: volume.name, available: volume.available, used: volume.used, total: volume.total,
+                             reclaimable: volume.isEnabled ? model.reclaimable(onVolume: volume.path) : 0,
+                             tint: Theme.accent2, enabled: volume.isEnabled,
+                             onToggle: { model.setVolume(volume, enabled: $0) })
+                }
+                MiniICloud()
+                if let trash = model.trashSize, trash > 0 {
+                    HStack(spacing: 6) {
+                        Image(systemName: "trash").foregroundStyle(.secondary)
+                        Text("Corbeille").font(.callout)
+                        Spacer(minLength: 4)
+                        Text(trash.formattedBytes).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                        Button("Ouvrir") { model.openTrash() }.buttonStyle(.link).font(.callout)
                     }
                 }
             }
         }
     }
 
-    // MARK: Catégories
-
-    private var categories: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.m) {
-            Text("Par catégorie").font(.title3.weight(.semibold))
-            GroupedBlock {
-                ForEach(Array(CleanupCategory.allCases.enumerated()), id: \.element) { index, category in
-                    if index > 0 { BlockDivider(leading: 56) }
-                    CategoryLine(category: category)
+    private var purgeCard: some View {
+        let ranked = Ranking.recommendations(from: model.items.values, limit: 40)
+        let picks = Array((ranked.filter { model.blockingApps(for: $0).isEmpty } + ranked.filter { !model.blockingApps(for: $0).isEmpty }).prefix(4))
+        let safe = model.safeGrandTotal
+        return OverviewCard(title: "À purger", symbol: "sparkles", tint: .green,
+                            actionLabel: "Tout le classement", action: { model.destination = .all }) {
+            BigFigure(value: model.grandTotal.formattedBytes, caption: "récupérables",
+                      detail: safe > 0 ? "dont \(safe.formattedBytes) sans risque" : nil)
+            if picks.isEmpty {
+                Text("Rien de superflu pour l'instant.").font(.callout).foregroundStyle(.secondary)
+            } else {
+                VStack(spacing: 2) {
+                    ForEach(picks) { item in
+                        CompactRow(category: item.category, title: item.title, size: item.size,
+                                   help: item.group) { model.destination = .category(item.category) }
+                    }
                 }
             }
         }
+    }
+
+    private var categoriesCard: some View {
+        let filled = CleanupCategory.allCases
+            .map { ($0, model.total(of: $0)) }
+            .filter { $0.1 > 0 || model.scanningCategories.contains($0.0) }
+            .sorted { $0.1 > $1.1 }
+        return OverviewCard(title: "Catégories", symbol: "square.grid.2x2", tint: Theme.accent2) {
+            if filled.isEmpty {
+                Text("Rien à signaler.").font(.callout).foregroundStyle(.secondary)
+            } else {
+                VStack(spacing: 2) {
+                    ForEach(filled, id: \.0) { category, total in
+                        CompactRow(category: category, title: category.title, size: total,
+                                   loading: model.scanningCategories.contains(category),
+                                   help: category.subtitle) { model.destination = .category(category) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: Cartes
+
+private struct OverviewCard<Content: View>: View {
+    let title: String
+    let symbol: String
+    let tint: Color
+    var actionLabel: String? = nil
+    var action: (() -> Void)? = nil
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.l) {
+            Label {
+                Text(title).font(.headline)
+            } icon: {
+                Image(systemName: symbol).foregroundStyle(tint)
+            }
+            content()
+            Spacer(minLength: 0)
+            if let actionLabel, let action {
+                Button(actionLabel, action: action).buttonStyle(.link)
+            }
+        }
+        .padding(Theme.Space.l + 2)
+        // Largeur idéale fixe : sinon un long titre empêche les cartes de tenir côte à côte.
+        .frame(minWidth: 220, idealWidth: 220, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radius + 4, style: .continuous))
+    }
+}
+
+private struct BigFigure: View {
+    let value: String
+    let caption: String
+    var detail: String? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value)
+                .font(.system(size: 30, weight: .semibold, design: .rounded).monospacedDigit())
+                .contentTransition(.numericText())
+                .lineLimit(1).minimumScaleFactor(0.7)
+            Text(caption).font(.callout).foregroundStyle(.secondary)
+            if let detail { Text(detail).font(.caption).foregroundStyle(.green) }
+        }
+    }
+}
+
+private struct MiniDisk: View {
+    let name: String
+    let available: Int64
+    let used: Int64
+    let total: Int64
+    let reclaimable: Int64
+    let tint: Color
+    var enabled = true
+    var onToggle: ((Bool) -> Void)? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text(name).font(.callout.weight(.medium)).lineLimit(1)
+                Spacer(minLength: 4)
+                Text(available.formattedBytes + " libres").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                if let onToggle {
+                    Toggle("Analyser", isOn: Binding(get: { enabled }, set: onToggle))
+                        .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+                        .help(enabled ? "Ne plus analyser ce disque" : "Analyser aussi ce disque")
+                }
+            }
+            StorageBar(used: used, total: total, reclaimable: reclaimable, tint: tint)
+        }
+        .opacity(enabled ? 1 : 0.55)
+    }
+}
+
+private struct MiniICloud: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let enabled = Preferences.shared.scansICloud
+        let size = model.icloudFiles.reduce(Int64(0)) { $0 + $1.size }
+        HStack(spacing: 6) {
+            Image(systemName: "icloud").foregroundStyle(Theme.accent)
+            if enabled && size > 0 {
+                Button("iCloud Drive") { model.destination = .icloud }.buttonStyle(.link).font(.callout)
+            } else {
+                Text("iCloud Drive").font(.callout)
+            }
+            Spacer(minLength: 4)
+            if model.isScanningICloud {
+                ProgressView().controlSize(.mini)
+            } else if enabled {
+                Text(size > 0 ? size.formattedBytes + " à ranger" : "Rien à ranger")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            Toggle("Analyser", isOn: Binding(get: { enabled }, set: { model.setScansICloud($0) }))
+                .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+                .help(enabled ? "Ne plus lister iCloud Drive" : "Lister aussi les gros fichiers d'iCloud Drive")
+        }
+        .opacity(enabled ? 1 : 0.7)
+    }
+}
+
+/// Ligne compacte cliquable : icône de catégorie, titre, taille.
+private struct CompactRow: View {
+    let category: CleanupCategory
+    let title: String
+    let size: Int64
+    var loading = false
+    var help = ""
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: Theme.Space.s) {
+                CategoryIcon(category: category, size: 22)
+                Text(title).font(.callout).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                if loading {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Text(size.formattedBytes).font(.callout.monospacedDigit().weight(.semibold))
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(hovering ? Theme.hairline : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, -6)
+        .onHover { hovering = $0 }
+        .help(help)
     }
 }
 
@@ -308,86 +477,6 @@ private struct ICloudLine: View {
         }
         .padding(.horizontal, Theme.Space.l)
         .padding(.vertical, Theme.Space.m)
-    }
-}
-
-private struct RecommendationRow: View {
-    @Environment(AppModel.self) private var model
-    let item: CleanupItem
-
-    /// L'étiquette de risque est déjà affichée : on ne la répète pas, sauf « Se régénère tout seul ».
-    private var recommendationDetail: String {
-        item.safety == .safe && item.regenerable ? "Se régénère tout seul · " + item.group : item.group
-    }
-
-    var body: some View {
-        let blocking = model.blockingApps(for: item)
-        HStack(spacing: Theme.Space.m) {
-            Toggle(isOn: Binding(get: { model.selection.contains(item.id) }, set: { _ in model.toggle(item) })) { EmptyView() }
-                .toggleStyle(.checkbox)
-                .accessibilityLabel("Bac : " + item.title)
-            CategoryIcon(category: item.category, size: 26)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.title).lineLimit(1).truncationMode(.middle)
-                HStack(spacing: 6) {
-                    RiskTag(safety: item.safety)
-                    Text(blocking.isEmpty ? recommendationDetail
-                                          : "Quittez " + blocking.joined(separator: ", ") + " avant le nettoyage")
-                        .font(.caption)
-                        .foregroundStyle(blocking.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
-                        .lineLimit(1)
-                }
-            }
-            Spacer(minLength: Theme.Space.m)
-            Text(item.size.formattedBytes).font(.callout.monospacedDigit().weight(.semibold))
-            Button { model.destination = .category(item.category) } label: {
-                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-            }
-            .buttonStyle(.borderless)
-            .help("Voir dans « \(item.category.title) »")
-            .accessibilityLabel("Voir dans \(item.category.title)")
-        }
-        .padding(.horizontal, Theme.Space.l)
-        .padding(.vertical, Theme.Space.s + 2)
-        .contextMenu {
-            Button("Garder") { model.keep(item) }
-            if item.path != nil { Button("Afficher dans le Finder") { model.reveal(item) } }
-        }
-    }
-}
-
-private struct CategoryLine: View {
-    @Environment(AppModel.self) private var model
-    let category: CleanupCategory
-    @State private var hovering = false
-
-    var body: some View {
-        Button { model.destination = .category(category) } label: {
-            HStack(spacing: Theme.Space.m) {
-                CategoryIcon(category: category, size: 28)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(category.title).foregroundStyle(.primary)
-                    Text(category.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer(minLength: Theme.Space.m)
-                if model.scanningCategories.contains(category) {
-                    ProgressView().controlSize(.small)
-                } else {
-                    let total = model.total(of: category)
-                    Text(total > 0 ? total.formattedBytes : "Rien")
-                        .font(.callout.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(total > 0 ? .primary : .tertiary)
-                }
-                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, Theme.Space.l)
-            .padding(.vertical, Theme.Space.s + 2)
-            .background(hovering ? Theme.hairline : .clear)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.15), value: hovering)
     }
 }
 

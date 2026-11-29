@@ -76,7 +76,8 @@ final class Preferences {
     var defaultSort: ItemSort { didSet { save(defaultSort.rawValue, "defaultSort") } }
     var launchScan: LaunchScan { didSet { save(launchScan.rawValue, "launchScan") } }
     var showsSidebarSizes: Bool { didSet { save(showsSidebarSizes, "showsSidebarSizes") } }
-    var preselectsSafe: Bool { didSet { save(preselectsSafe, "preselectsSafe") } }
+    /// Rien n'est coché d'office (nouvelle clé : l'ancien réglage, activé par défaut, est ignoré).
+    var preselectsSafe: Bool { didSet { save(preselectsSafe, "preselectsSafe2") } }
     /// Lister les plus gros fichiers d'iCloud Drive (désactivé par défaut).
     var scansICloud: Bool { didSet { save(scansICloud, "scansICloud") } }
 
@@ -92,7 +93,7 @@ final class Preferences {
         defaultSort = string("defaultSort").flatMap(ItemSort.init) ?? .recommended
         launchScan = string("launchScan").flatMap(LaunchScan.init) ?? .keep
         showsSidebarSizes = bool("showsSidebarSizes", true)
-        preselectsSafe = bool("preselectsSafe", true)
+        preselectsSafe = bool("preselectsSafe2", false)
         scansICloud = bool("scansICloud", false)
     }
 
@@ -109,6 +110,6 @@ final class Preferences {
         appearance = .system
         defaultSort = .recommended
         showsSidebarSizes = true
-        preselectsSafe = true
+        preselectsSafe = false
     }
 }

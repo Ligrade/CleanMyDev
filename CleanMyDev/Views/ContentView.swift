@@ -89,23 +89,35 @@ struct ContentView: View {
 
 struct SidebarView: View {
     @Environment(AppModel.self) private var model
+    // Sections repliables, mémorisées d'un lancement à l'autre.
+    @AppStorage("sidebar.devExpanded") private var devExpanded = true
+    @AppStorage("sidebar.macExpanded") private var macExpanded = true
+    @AppStorage("sidebar.followExpanded") private var followExpanded = true
 
     var body: some View {
         @Bindable var model = model
         List(selection: $model.destination) {
             Section {
-                Label("Vue d'ensemble", systemImage: "gauge.with.dots.needle.50percent")
-                    .tag(SidebarDestination.overview)
-                Label("Tout le classement", systemImage: "list.number")
-                    .tag(SidebarDestination.all)
+                Label {
+                    Text("Vue d'ensemble")
+                } icon: {
+                    Image(systemName: "gauge.with.dots.needle.50percent").foregroundStyle(Theme.accent)
+                }
+                .tag(SidebarDestination.overview)
+                Label {
+                    Text("Tout le classement")
+                } icon: {
+                    Image(systemName: "list.number").foregroundStyle(Theme.accent2)
+                }
+                .tag(SidebarDestination.all)
             }
-            Section("Développement") {
+            Section("Développement", isExpanded: $devExpanded) {
                 row(.projects)
                 row(.aiTools)
                 row(.xcode)
                 row(.devCaches)
             }
-            Section("Mac") {
+            Section("Mac", isExpanded: $macExpanded) {
                 HStack {
                     Label {
                         Text("Applications")
@@ -141,10 +153,10 @@ struct SidebarView: View {
                     .tag(SidebarDestination.icloud)
                 }
             }
-            Section("Suivi") {
+            Section("Suivi", isExpanded: $followExpanded) {
                 HStack {
                     Label {
-                        Text("Simulateurs en cours")
+                        Text("Simulateurs / émulateurs en cours")
                     } icon: {
                         Image(systemName: "play.rectangle.on.rectangle").foregroundStyle(Theme.accent)
                     }
@@ -181,7 +193,7 @@ struct SidebarView: View {
         }
     }
 
-    private static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.7"
+    private static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.8"
 
     private func diskRow(name: String, symbol: String, available: Int64, used: Int64, total: Int64,
                          tint: Color, dimmed: Bool = false) -> some View {

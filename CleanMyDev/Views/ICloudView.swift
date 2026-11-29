@@ -90,11 +90,20 @@ struct ICloudView: View {
     private func row(_ file: ICloudFile) -> some View {
         let moving = model.movingICloudIDs.contains(file.id)
         return HStack(spacing: Theme.Space.m) {
-            Toggle(isOn: Binding(get: { selection.contains(file.id) },
-                                 set: { if $0 { selection.insert(file.id) } else { selection.remove(file.id) } })) { EmptyView() }
-                .toggleStyle(.checkbox)
-                .labelsHidden()
-                .disabled(moving)
+            // Pas de case à cocher comme pour le nettoyage : ici on choisit ce qui sort d'iCloud.
+            let chosen = selection.contains(file.id)
+            Button {
+                if chosen { selection.remove(file.id) } else { selection.insert(file.id) }
+            } label: {
+                Image(systemName: chosen ? "arrow.up.forward.circle.fill" : "arrow.up.forward.circle")
+                    .font(.system(size: 18))
+                    .foregroundStyle(chosen ? AnyShapeStyle(Theme.accent2) : AnyShapeStyle(.secondary))
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            .buttonStyle(.plain)
+            .help(chosen ? "Retirer du transfert" : "Ajouter au transfert")
+            .accessibilityLabel(chosen ? "Retirer du transfert" : "Ajouter au transfert")
+            .disabled(moving)
             Image(nsImage: NSWorkspace.shared.icon(forFile: file.path))
                 .resizable()
                 .frame(width: 28, height: 28)
