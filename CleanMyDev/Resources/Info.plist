@@ -27,6 +27,6 @@
 	<key>NSAppleEventsUsageDescription</key>
 	<string>CleanMyDev pilote le Finder pour afficher les éléments analysés et vider la Corbeille.</string>
 	<key>NSHumanReadableCopyright</key>
-	<string>Réalisation : Driss, DynamicPage</string>
+	<string>Ligrade</string>
 </dict>
 </plist>

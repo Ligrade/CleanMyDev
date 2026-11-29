@@ -40,7 +40,7 @@ enum AppSettings {
 }
 
 /// Espace disque du volume de démarrage.
-struct DiskInfo: Sendable {
+struct DiskInfo: Sendable, Equatable {
     var total: Int64
     var available: Int64
     var availableImportant: Int64

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct ContentView: View {
@@ -93,94 +94,82 @@ struct SidebarView: View {
     @AppStorage("sidebar.devExpanded") private var devExpanded = true
     @AppStorage("sidebar.macExpanded") private var macExpanded = true
     @AppStorage("sidebar.followExpanded") private var followExpanded = true
+    /// Ordre des sections, choisi en glissant leur titre (ou par clic droit).
+    @AppStorage("sidebar.order") private var orderRaw = "dev,mac,follow"
+    @State private var dropTarget: SidebarGroup?
+
+    enum SidebarGroup: String, CaseIterable {
+        case dev, mac, follow
+        var title: String {
+            switch self {
+            case .dev: "Développement"
+            case .mac: "Mac"
+            case .follow: "Suivi"
+            }
+        }
+    }
+
+    private var order: [SidebarGroup] {
+        var list = orderRaw.split(separator: ",").compactMap { SidebarGroup(rawValue: String($0)) }
+        for group in SidebarGroup.allCases where !list.contains(group) { list.append(group) }
+        return list.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+    }
+
+    private func move(_ group: SidebarGroup, before target: SidebarGroup?) {
+        var list = order.filter { $0 != group }
+        if let target, let i = list.firstIndex(of: target) { list.insert(group, at: i) } else { list.append(group) }
+        withAnimation(.snappy) { orderRaw = list.map(\.rawValue).joined(separator: ",") }
+    }
+
+    private func expanded(_ group: SidebarGroup) -> Binding<Bool> {
+        switch group {
+        case .dev: $devExpanded
+        case .mac: $macExpanded
+        case .follow: $followExpanded
+        }
+    }
 
     var body: some View {
         @Bindable var model = model
+        // Le bas (logo, disques) est posé sous la liste et non en encart : sinon le survol y tombe à côté.
+        VStack(spacing: 0) {
         List(selection: $model.destination) {
-            Section {
-                Label {
-                    Text("Vue d'ensemble")
-                } icon: {
-                    Image(systemName: "gauge.with.dots.needle.50percent").foregroundStyle(Theme.accent)
+            // Les deux vues d'ensemble ne sont pas des catégories : deux tuiles, côte à côte.
+            HStack(spacing: Theme.Space.s) {
+                HubTile(title: "Vue d'ensemble", symbol: "gauge.with.dots.needle.67percent",
+                        colors: [Theme.accent, Theme.accent.opacity(0.7)],
+                        isSelected: (model.destination ?? .overview) == .overview) {
+                    model.destination = .overview
                 }
-                .tag(SidebarDestination.overview)
-                Label {
-                    Text("Tout le classement")
-                } icon: {
-                    Image(systemName: "list.number").foregroundStyle(Theme.accent2)
-                }
-                .tag(SidebarDestination.all)
-            }
-            Section("Développement", isExpanded: $devExpanded) {
-                row(.projects)
-                row(.aiTools)
-                row(.xcode)
-                row(.devCaches)
-            }
-            Section("Mac", isExpanded: $macExpanded) {
-                HStack {
-                    Label {
-                        Text("Applications")
-                    } icon: {
-                        Image(systemName: "app.badge.checkmark").foregroundStyle(Theme.accent)
-                    }
-                    Spacer()
-                    if !model.uninstallJobs.isEmpty {
-                        Image(systemName: "tray.full.fill").font(.caption).foregroundStyle(Theme.accent)
-                            .help("Des apps sont dans le bac")
-                    }
-                }
-                .tag(SidebarDestination.apps)
-                row(.orphans)
-                row(.systemJunk)
-                row(.largeFiles)
-                if Preferences.shared.scansICloud {
-                    HStack {
-                        Label {
-                            Text("iCloud Drive")
-                        } icon: {
-                            Image(systemName: "icloud").foregroundStyle(Theme.accent)
-                        }
-                        Spacer()
-                        if model.isScanningICloud {
-                            ProgressView().controlSize(.mini)
-                        } else if Preferences.shared.showsSidebarSizes, !model.icloudFiles.isEmpty {
-                            Text(model.icloudFiles.reduce(Int64(0)) { $0 + $1.size }.formattedBytes)
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .tag(SidebarDestination.icloud)
+                HubTile(title: "Classement", symbol: "list.number",
+                        colors: [Theme.accent2, Theme.accent2.opacity(0.7)],
+                        isSelected: model.destination == .all) {
+                    model.destination = .all
                 }
             }
-            Section("Suivi", isExpanded: $followExpanded) {
-                HStack {
-                    Label {
-                        Text("Simulateurs / émulateurs en cours")
-                    } icon: {
-                        Image(systemName: "play.rectangle.on.rectangle").foregroundStyle(Theme.accent)
-                    }
-                    Spacer()
-                    if !model.runningTasks.isEmpty {
-                        Text("\(model.runningTasks.count)")
-                            .font(.caption.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
+            .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 6, trailing: 0))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            .selectionDisabled()
+            ForEach(order, id: \.self) { group in
+                Section(isExpanded: expanded(group)) {
+                    groupContent(group)
+                } header: {
+                    groupHeader(group)
                 }
-                .tag(SidebarDestination.running)
-                Label("Historique", systemImage: "clock.arrow.circlepath")
-                    .tag(SidebarDestination.history)
             }
         }
         .listStyle(.sidebar)
-        .safeAreaInset(edge: .bottom) {
             VStack(alignment: .leading, spacing: Theme.Space.m) {
+                SidebarMark()
+                    .frame(maxWidth: .infinity)
+                    .padding(.bottom, 40)
                 if let disk = model.disk {
-                    diskRow(name: disk.volumeName, symbol: "internaldrive", available: disk.available,
+                    diskRow(name: disk.volumeName, path: "/", symbol: "internaldrive", available: disk.available,
                             used: disk.used, total: disk.total, tint: Theme.accent)
                 }
                 ForEach(model.volumes) { volume in
-                    diskRow(name: volume.name, symbol: "externaldrive", available: volume.available,
+                    diskRow(name: volume.name, path: volume.path, symbol: "externaldrive", available: volume.available,
                             used: volume.used, total: volume.total, tint: Theme.accent2, dimmed: !volume.isEnabled)
                 }
                 Text("by Ligrade · version \(Self.version)")
@@ -193,21 +182,109 @@ struct SidebarView: View {
         }
     }
 
-    private static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.8"
-
-    private func diskRow(name: String, symbol: String, available: Int64, used: Int64, total: Int64,
-                         tint: Color, dimmed: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 5) {
-                Image(systemName: symbol).font(.caption).foregroundStyle(.secondary)
-                Text(name).font(.caption.weight(.medium)).lineLimit(1)
-                Spacer()
-                Text(available.formattedBytes + " libres").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+    @ViewBuilder
+    private func groupContent(_ group: SidebarGroup) -> some View {
+        switch group {
+        case .dev:
+        row(.projects)
+        row(.aiTools)
+        row(.xcode)
+        row(.devCaches)
+        case .mac:
+        HStack {
+            Label {
+                Text("Applications")
+            } icon: {
+                Image(systemName: "app.badge.checkmark").foregroundStyle(Theme.accent)
             }
-            StorageBar(used: used, total: total, tint: tint)
+            Spacer()
+            if !model.uninstallJobs.isEmpty {
+                Image(systemName: "tray.full.fill").font(.caption).foregroundStyle(Theme.accent)
+                    .help("Des apps sont dans le bac")
+            }
         }
-        .opacity(dimmed ? 0.45 : 1)
-        .help(dimmed ? "Disque non analysé (activez-le dans les Réglages)." : "")
+        .tag(SidebarDestination.apps)
+        row(.orphans)
+        row(.systemJunk)
+        row(.largeFiles)
+        if Preferences.shared.scansICloud {
+            HStack {
+                Label {
+                    Text("iCloud Drive")
+                } icon: {
+                    Image(systemName: "icloud").foregroundStyle(Theme.accent)
+                }
+                Spacer()
+                if model.isScanningICloud {
+                    ProgressView().controlSize(.mini)
+                } else if Preferences.shared.showsSidebarSizes, !model.icloudFiles.isEmpty {
+                    Text(model.icloudFiles.reduce(Int64(0)) { $0 + $1.size }.formattedBytes)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .tag(SidebarDestination.icloud)
+        }
+        case .follow:
+        HStack {
+            Label {
+                Text("Émulateurs en cours")
+            } icon: {
+                Image(systemName: "play.rectangle.on.rectangle").foregroundStyle(Theme.accent)
+            }
+            Spacer()
+            if !model.runningTasks.isEmpty {
+                Text("\(model.runningTasks.count)")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .tag(SidebarDestination.running)
+        Label("Historique", systemImage: "clock.arrow.circlepath")
+            .tag(SidebarDestination.history)
+        }
+    }
+
+    /// Titre de section : on le glisse sur un autre titre pour réordonner.
+    private func groupHeader(_ group: SidebarGroup) -> some View {
+        let index = order.firstIndex(of: group) ?? 0
+        return Text(group.title)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .overlay(alignment: .top) {
+                if dropTarget == group {
+                    Capsule().fill(Theme.accent).frame(height: 2).offset(y: -4)
+                }
+            }
+            .draggable(group.rawValue) {
+                Label(group.title, systemImage: "line.3.horizontal")
+                    .padding(6)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+            }
+            .dropDestination(for: String.self) { items, _ in
+                guard let moved = items.first.flatMap(SidebarGroup.init(rawValue:)), moved != group else { return false }
+                move(moved, before: group)
+                return true
+            } isTargeted: { dropTarget = $0 ? group : (dropTarget == group ? nil : dropTarget) }
+            .help("Glissez pour déplacer la section")
+            .contextMenu {
+                Button("Monter", systemImage: "arrow.up") { move(group, before: order[index - 1]) }
+                    .disabled(index == 0)
+                Button("Descendre", systemImage: "arrow.down") {
+                    move(group, before: index + 2 < order.count ? order[index + 2] : nil)
+                }
+                .disabled(index == order.count - 1)
+                Divider()
+                Button("Ordre d'origine") { withAnimation(.snappy) { orderRaw = "dev,mac,follow" } }
+            }
+    }
+
+    private static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2"
+
+    private func diskRow(name: String, path: String, symbol: String, available: Int64, used: Int64, total: Int64,
+                         tint: Color, dimmed: Bool = false) -> some View {
+        DiskButton(name: name, path: path, symbol: symbol, available: available, used: used, total: total,
+                   tint: tint, dimmed: dimmed)
     }
 
     private func row(_ category: CleanupCategory) -> some View {
@@ -230,5 +307,115 @@ struct SidebarView: View {
             }
         }
         .tag(SidebarDestination.category(category))
+    }
+}
+
+/// Disque de la barre latérale : un clic l'ouvre dans le Finder.
+private struct DiskButton: View {
+    let name: String
+    let path: String
+    let symbol: String
+    let available: Int64
+    let used: Int64
+    let total: Int64
+    let tint: Color
+    let dimmed: Bool
+    @State private var hovering = false
+
+    var body: some View {
+        Button {
+            NSWorkspace.shared.open(URL(fileURLWithPath: path))
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 5) {
+                    Image(systemName: symbol).font(.caption).foregroundStyle(hovering ? AnyShapeStyle(tint) : AnyShapeStyle(.secondary))
+                    Text(name).font(.caption.weight(.medium)).lineLimit(1)
+                    if hovering {
+                        Image(systemName: "arrow.up.forward").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(available.formattedBytes + " libres").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                StorageBar(used: used, total: total, tint: tint)
+            }
+            .padding(6)
+            .background(hovering ? Theme.hairline : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(-6)
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.15), value: hovering)
+        .opacity(dimmed ? 0.45 : 1)
+        .help(dimmed ? "Disque non analysé (activez-le dans les Réglages). Clic : ouvrir dans le Finder." : "Ouvrir « \(name) » dans le Finder")
+    }
+}
+
+/// Tuile de la barre latérale pour les vues qui ne sont pas des catégories.
+private struct HubTile: View {
+    let title: String
+    let symbol: String
+    let colors: [Color]
+    let isSelected: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 6) {
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(isSelected ? AnyShapeStyle(colors[0]) : AnyShapeStyle(.white))
+                    .frame(width: 26, height: 26)
+                    .background(isSelected ? AnyShapeStyle(.white) : AnyShapeStyle(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)),
+                                in: Circle())
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(isSelected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .allowsTightening(true)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(isSelected
+                          ? AnyShapeStyle(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
+                          : AnyShapeStyle(Color.primary.opacity(hovering ? 0.09 : 0.05)))
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(.white.opacity(isSelected ? 0.18 : 0), lineWidth: 1)
+            }
+            .shadow(color: isSelected ? colors[0].opacity(0.35) : .clear, radius: 8, y: 3)
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(.snappy(duration: 0.2), value: isSelected)
+        .animation(.easeOut(duration: 0.15), value: hovering)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// Le logo, incrusté en filigrane au bas de la barre latérale : gris, fixe, il ne réagit pas à la souris.
+private struct SidebarMark: View {
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 52, height: 52)
+                .saturation(0)
+                .opacity(0.28)
+            Text("CleanMyDev")
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .tracking(0.6)
+                .foregroundStyle(.tertiary)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

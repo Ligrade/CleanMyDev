@@ -3,6 +3,9 @@ import SwiftUI
 /// Vue d'ensemble : l'état du Mac, ses disques, et des raccourcis vers chaque catégorie.
 struct DashboardView: View {
     @Environment(AppModel.self) private var model
+    // Repliées par défaut : c'est à l'utilisateur de les ouvrir.
+    @AppStorage("overview.freedExpanded") private var freedExpanded = false
+    @AppStorage("overview.runningExpanded") private var runningExpanded = false
 
     var body: some View {
         ScrollView {
@@ -22,14 +25,25 @@ struct DashboardView: View {
                     principles
                 } else {
                     cards
+                    breakdown
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .top, spacing: Theme.Space.l) { freedCard; runningCard }
+                            .fixedSize(horizontal: false, vertical: true)
+                        VStack(spacing: Theme.Space.l) { freedCard; runningCard }
+                    }
                 }
             }
             .padding(.horizontal, Theme.Space.xxl)
-            .padding(.vertical, Theme.Space.xl + 4)
+            .padding(.top, Theme.Space.xs)
+            .padding(.bottom, Theme.Space.xl + 4)
             .frame(maxWidth: 1100)
             .frame(maxWidth: .infinity)
         }
+        // Un halo de couleur remonte sous la barre d'outils : le haut de l'écran n'est plus une marge vide.
+        .background(alignment: .top) { if model.phase != .idle { Halo() } }
         .background(.background)
+        // Pas de filet sous la barre d'outils : le halo continue jusqu'en haut de la fenêtre.
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .navigationTitle("Vue d'ensemble")
     }
 
@@ -84,23 +98,20 @@ struct DashboardView: View {
 
     // MARK: En-tête
 
+    /// Le logo et l'état de la dernière analyse ; l'analyse se relance depuis la barre d'outils.
     private var header: some View {
-        HStack(alignment: .center, spacing: Theme.Space.m) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Votre Mac").font(.largeTitle.weight(.semibold))
-                HStack(spacing: Theme.Space.s) {
-                    if model.isScanning { ProgressView().controlSize(.small) }
-                    Text(statusText)
-                        .foregroundStyle(model.volumesChangedSinceScan && !model.isScanning ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
-                        .lineLimit(1)
-                }
+        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+            HStack(spacing: Theme.Space.m) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable().frame(width: 40, height: 40)
+                    .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+                    .accessibilityHidden(true)
+                Text("Votre Mac").font(.title2.weight(.semibold)).foregroundStyle(.secondary)
+                if model.isScanning { ProgressView().controlSize(.small) }
+                Text("· " + statusText)
+                    .foregroundStyle(model.volumesChangedSinceScan && !model.isScanning ? AnyShapeStyle(.orange) : AnyShapeStyle(.tertiary))
+                    .lineLimit(1)
             }
-            Spacer(minLength: Theme.Space.m)
-            Button { model.scanAll() } label: {
-                Label(model.isScanning ? "Analyse…" : "Analyser à nouveau", systemImage: "arrow.clockwise")
-            }
-            .controlSize(.large)
-            .disabled(model.isScanning || model.isCleaning)
         }
     }
 
@@ -210,6 +221,113 @@ struct DashboardView: View {
         }
     }
 
+    // MARK: Bas de page
+
+    /// Où part l'espace récupérable : une mosaïque aux couleurs des catégories.
+    private var breakdown: some View {
+        // Mêmes règles que « À purger » : les gros fichiers personnels n'en font pas partie.
+        let parts = CleanupCategory.allCases
+            .filter { $0 != .largeFiles }
+            .map { ($0, model.total(of: $0)) }
+            .filter { $0.1 > 0 }
+            .sorted { $0.1 > $1.1 }
+        let sum = max(1, parts.reduce(Int64(0)) { $0 + $1.1 })
+        return Group {
+            if !parts.isEmpty {
+                VStack(alignment: .leading, spacing: Theme.Space.l) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Label {
+                            Text("Où part l'espace").font(.headline)
+                        } icon: {
+                            Image(systemName: "chart.bar.xaxis").foregroundStyle(Theme.accent)
+                        }
+                        Spacer()
+                        Text(Int64(sum).formattedBytes + " au total").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    GeometryReader { geo in
+                        let widths = Self.tileWidths(parts.map(\.1), total: geo.size.width, gap: 3)
+                        HStack(spacing: 3) {
+                            ForEach(Array(parts.enumerated()), id: \.element.0) { index, part in
+                                let (category, size) = part
+                                MosaicTile(category: category, size: size, width: widths[index]) {
+                                    model.destination = .category(category)
+                                }
+                            }
+                        }
+                    }
+                    .frame(height: 56)
+                    // Légende : chaque catégorie, sa couleur et sa part.
+                    FlowLegend(parts: parts, sum: sum) { model.destination = .category($0) }
+                }
+                .padding(Theme.Space.l + 2)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radius + 4, style: .continuous))
+            }
+        }
+    }
+
+    /// Largeurs proportionnelles, avec un minimum pour les petites parts, sans jamais dépasser la place.
+    static func tileWidths(_ sizes: [Int64], total: CGFloat, gap: CGFloat, minimum: CGFloat = 8) -> [CGFloat] {
+        let usable = max(0, total - gap * CGFloat(max(0, sizes.count - 1)))
+        let sum = Double(max(1, sizes.reduce(0, +)))
+        var widths = sizes.map { usable * CGFloat(Double($0) / sum) }
+        let small = widths.indices.filter { widths[$0] < minimum }
+        guard !small.isEmpty else { return widths }
+        let reserved = minimum * CGFloat(small.count)
+        let bigSum = widths.indices.filter { !small.contains($0) }.reduce(CGFloat(0)) { $0 + widths[$1] }
+        let scale = bigSum > 0 ? max(0, usable - reserved) / bigSum : 0
+        for i in widths.indices { widths[i] = small.contains(i) ? minimum : widths[i] * scale }
+        return widths
+    }
+
+    private var freedCard: some View {
+        let done = model.history.filter { $0.succeeded && !$0.restored }
+        let total = done.reduce(Int64(0)) { $0 + $1.size }
+        let last = done.map(\.date).max()
+        let recent = Array(done.filter { $0.size > 0 }.sorted { $0.date > $1.date }.prefix(3))
+        return OverviewCard(title: "Déjà libéré", symbol: "clock.arrow.circlepath", tint: .green,
+                            actionLabel: "Historique", action: { model.destination = .history },
+                            expanded: $freedExpanded, summary: total > 0 ? total.formattedBytes : "0 o") {
+            BigFigure(value: total > 0 ? total.formattedBytes : "0 o",
+                      caption: total > 0 ? "depuis le début · " + plural(done.count, "élément") : "aucun nettoyage pour l'instant",
+                      detail: last.map { "dernier nettoyage " + $0.relativeFrench })
+            if !recent.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(recent) { entry in
+                        HStack(spacing: Theme.Space.s) {
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green.opacity(0.8)).font(.caption)
+                            Text(entry.title).font(.callout).lineLimit(1).truncationMode(.middle)
+                            Spacer(minLength: 4)
+                            Text(entry.size.formattedBytes).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var runningCard: some View {
+        let tasks = model.runningTasks
+        let memory = tasks.reduce(Int64(0)) { $0 + $1.memory }
+        return OverviewCard(title: "Émulateurs en cours", symbol: "play.rectangle.on.rectangle", tint: Theme.accent2,
+                            actionLabel: "Voir les émulateurs", action: { model.destination = .running },
+                            expanded: $runningExpanded, summary: tasks.isEmpty ? "Rien" : plural(tasks.count, "machine")) {
+            BigFigure(value: tasks.isEmpty ? "Rien" : plural(tasks.count, "machine"),
+                      caption: tasks.isEmpty ? "aucun simulateur ni émulateur ne tourne" : memory.formattedBytes + " de mémoire occupée")
+            if !tasks.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(tasks.sorted { $0.memory > $1.memory }.prefix(3)) { task in
+                        HStack(spacing: Theme.Space.s) {
+                            Image(systemName: task.kind.symbol).foregroundStyle(Theme.accent2).frame(width: 18)
+                            Text(task.name).font(.callout).lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text(task.memory.formattedBytes).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private var categoriesCard: some View {
         let filled = CleanupCategory.allCases
             .map { ($0, model.total(of: $0)) }
@@ -233,31 +351,191 @@ struct DashboardView: View {
 
 // MARK: Cartes
 
+/// Des taches de couleur aux teintes de l'app, en dégradés radiaux, derrière le haut de l'écran.
+private struct Halo: View {
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            ZStack {
+                spot(Theme.accent, 0.30, x: w * 0.12, y: -20, r: 300)
+                spot(Theme.accent2, 0.26, x: w * 0.55, y: -60, r: 320)
+                spot(.green, 0.14, x: w * 0.92, y: -10, r: 260)
+            }
+        }
+        .frame(height: 300)
+        .ignoresSafeArea(edges: .top)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func spot(_ color: Color, _ opacity: Double, x: CGFloat, y: CGFloat, r: CGFloat) -> some View {
+        RadialGradient(colors: [color.opacity(opacity), color.opacity(0)], center: .center, startRadius: 0, endRadius: r)
+            .frame(width: r * 2, height: r * 2)
+            .position(x: x, y: y)
+    }
+}
+
+/// Une tuile de la mosaïque : sa largeur dit la part de la catégorie.
+private struct MosaicTile: View {
+    let category: CleanupCategory
+    let size: Int64
+    let width: CGFloat
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let tint = Theme.color(for: category)
+        Button(action: action) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(LinearGradient(colors: [tint.opacity(hovering ? 1 : 0.85), tint.opacity(hovering ? 0.8 : 0.6)],
+                                         startPoint: .top, endPoint: .bottom))
+                if width > 70 {
+                    VStack(spacing: 2) {
+                        Image(systemName: category.symbol).font(.callout.weight(.semibold))
+                        Text(size.formattedBytes).font(.caption.weight(.bold).monospacedDigit()).lineLimit(1)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(6)
+                }
+            }
+            .frame(width: width)
+            .scaleEffect(y: hovering ? 1.06 : 1, anchor: .bottom)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(.snappy(duration: 0.2), value: hovering)
+        .help("\(category.title) · \(size.formattedBytes)")
+        .accessibilityLabel("\(category.title), \(size.formattedBytes)")
+    }
+}
+
+/// Légende de la mosaïque, en lignes qui passent à la ligne.
+private struct FlowLegend: View {
+    let parts: [(CleanupCategory, Int64)]
+    let sum: Int64
+    let open: (CleanupCategory) -> Void
+
+    var body: some View {
+        LegendFlow(spacing: Theme.Space.m) {
+            ForEach(parts, id: \.0) { category, size in
+                Button { open(category) } label: {
+                    HStack(spacing: 6) {
+                        Circle().fill(Theme.color(for: category)).frame(width: 8, height: 8)
+                        Text(category.title).font(.caption)
+                        let percent = Double(size) / Double(sum) * 100
+                        Text(percent < 1 ? "< 1 %" : "\(Int(percent.rounded())) %")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+/// Disposition en ligne qui revient à la ligne quand la place manque.
+private struct LegendFlow: Layout {
+    var spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = arrange(width: proposal.width ?? .infinity, subviews: subviews)
+        let height = rows.map(\.height).reduce(0, +) + spacing / 2 * CGFloat(max(0, rows.count - 1))
+        return CGSize(width: proposal.width ?? rows.map(\.width).max() ?? 0, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in arrange(width: bounds.width, subviews: subviews) {
+            var x = bounds.minX
+            for index in row.indices {
+                let size = subviews[index].sizeThatFits(.unspecified)
+                subviews[index].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+                x += size.width + spacing
+            }
+            y += row.height + spacing / 2
+        }
+    }
+
+    private struct Row { var indices: [Int] = []; var width: CGFloat = 0; var height: CGFloat = 0 }
+
+    private func arrange(width: CGFloat, subviews: Subviews) -> [Row] {
+        var rows = [Row()]
+        for index in subviews.indices {
+            let size = subviews[index].sizeThatFits(.unspecified)
+            let extra = rows[rows.count - 1].indices.isEmpty ? size.width : size.width + spacing
+            if rows[rows.count - 1].width + extra > width, !rows[rows.count - 1].indices.isEmpty {
+                rows.append(Row())
+            }
+            let added = rows[rows.count - 1].indices.isEmpty ? size.width : size.width + spacing
+            rows[rows.count - 1].indices.append(index)
+            rows[rows.count - 1].width += added
+            rows[rows.count - 1].height = max(rows[rows.count - 1].height, size.height)
+        }
+        return rows
+    }
+}
+
 private struct OverviewCard<Content: View>: View {
     let title: String
     let symbol: String
     let tint: Color
     var actionLabel: String? = nil
     var action: (() -> Void)? = nil
+    /// Carte repliable : l'en-tête devient un bouton et montre un résumé quand elle est fermée.
+    var expanded: Binding<Bool>? = nil
+    var summary: String? = nil
     @ViewBuilder var content: () -> Content
+
+    private var isOpen: Bool { expanded?.wrappedValue ?? true }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.l) {
-            Label {
-                Text(title).font(.headline)
-            } icon: {
-                Image(systemName: symbol).foregroundStyle(tint)
-            }
-            content()
-            Spacer(minLength: 0)
-            if let actionLabel, let action {
-                Button(actionLabel, action: action).buttonStyle(.link)
+            titleRow
+            if isOpen {
+                content()
+                Spacer(minLength: 0)
+                if let actionLabel, let action {
+                    Button(actionLabel, action: action).buttonStyle(.link)
+                }
             }
         }
         .padding(Theme.Space.l + 2)
         // Largeur idéale fixe : sinon un long titre empêche les cartes de tenir côte à côte.
-        .frame(minWidth: 220, idealWidth: 220, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(minWidth: 220, idealWidth: 220, maxWidth: .infinity, maxHeight: isOpen ? .infinity : nil, alignment: .topLeading)
         .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radius + 4, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var titleRow: some View {
+        let label = Label {
+            Text(title).font(.headline)
+        } icon: {
+            Image(systemName: symbol).foregroundStyle(tint)
+        }
+        if let expanded {
+            Button {
+                withAnimation(.snappy(duration: 0.25)) { expanded.wrappedValue.toggle() }
+            } label: {
+                HStack {
+                    label
+                    Spacer()
+                    if !expanded.wrappedValue, let summary {
+                        Text(summary).font(.callout.monospacedDigit().weight(.semibold)).foregroundStyle(.secondary)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(expanded.wrappedValue ? 90 : 0))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(expanded.wrappedValue ? "Replier" : "Déplier")
+        } else {
+            label
+        }
     }
 }
 

@@ -95,6 +95,13 @@ final class AppModel {
                 MainActor.assumeIsolated { self?.refreshRunningApps() }
             }
         }
+        // Espace disque en temps réel tant que l'app est au premier plan.
+        startLiveStorage()
+        for (name, active) in [(NSApplication.didBecomeActiveNotification, true), (NSApplication.didResignActiveNotification, false)] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { if active { self?.startLiveStorage() } else { self?.stopLiveStorage() } }
+            }
+        }
         // Branchement ou retrait d'un SSD.
         for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -288,6 +295,39 @@ final class AppModel {
         runningApps = NSWorkspace.shared.runningApplications.compactMap { app in
             guard let id = app.bundleIdentifier else { return nil }
             return (id.lowercased(), app.localizedName ?? id)
+        }
+    }
+
+    // MARK: Stockage en temps réel
+
+    private var liveStorageTask: Task<Void, Never>?
+
+    /// Relit l'espace libre toutes les 3 secondes (lecture du système de fichiers, quasi gratuite).
+    func startLiveStorage() {
+        guard liveStorageTask == nil else { return }
+        refreshStorage()
+        liveStorageTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3))
+                guard !Task.isCancelled else { return }
+                self?.refreshStorage()
+            }
+        }
+    }
+
+    func stopLiveStorage() {
+        liveStorageTask?.cancel()
+        liveStorageTask = nil
+    }
+
+    /// N'écrit que si quelque chose a changé, pour ne pas redessiner l'écran pour rien.
+    private func refreshStorage() {
+        let newDisk = DiskInfo.current()
+        let newVolumes = Volumes.mounted()
+        guard newDisk != disk || newVolumes != volumes else { return }
+        withAnimation(.smooth(duration: 0.5)) {
+            if newDisk != disk { disk = newDisk }
+            if newVolumes != volumes { volumes = newVolumes }
         }
     }
 

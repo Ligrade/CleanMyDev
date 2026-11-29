@@ -120,17 +120,24 @@ struct FamilyCard: View {
                         .rotationEffect(.degrees(isExpanded ? 90 : 0))
                         .foregroundStyle(.secondary)
                         .frame(width: 12)
-                    // Un dossier marqué de l'initiale du projet.
-                    ZStack {
-                        Image(systemName: "folder.fill")
-                            .font(.system(size: 30))
-                            .foregroundStyle(Theme.color(for: .projects).gradient)
-                        Text(String(family.name.prefix(1)).uppercased())
-                            .font(.system(size: 13, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
-                            .offset(y: 2)
+                    // Un dossier dessiné à la main : la lettre est centrée dans le corps du dossier.
+                    let tint = Theme.color(for: .projects)
+                    ZStack(alignment: .topLeading) {
+                        UnevenRoundedRectangle(topLeadingRadius: 3, topTrailingRadius: 3, style: .continuous)
+                            .fill(tint.opacity(0.7))
+                            .frame(width: 15, height: 8)
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(tint.gradient)
+                            .frame(width: 34, height: 26)
+                            .overlay {
+                                Text(String(family.name.prefix(1)).uppercased())
+                                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                                    .foregroundStyle(.white)
+                            }
+                            .offset(y: 5)
                     }
-                    .frame(width: 34, height: 34)
+                    .frame(width: 34, height: 31, alignment: .topLeading)
+                    .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 8) {
                             Text(family.name).font(.headline)
