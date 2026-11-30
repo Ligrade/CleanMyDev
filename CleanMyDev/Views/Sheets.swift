@@ -85,7 +85,6 @@ struct CartBar: View {
 struct CartSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State private var acknowledgedRisk = false
     /// Résultat du dernier « Vérifier » : nil tant qu'on n'a rien vérifié ou que l'info est périmée.
     @State private var checkResult: CheckResult?
     @State private var isChecking = false
@@ -94,9 +93,7 @@ struct CartSheet: View {
 
     var body: some View {
         let cart = model.cart
-        let allItems = cart.items + cart.jobs.flatMap(\.leftovers)
         let permanent = cart.items.filter { !$0.method.isRestorable }
-        let risky = allItems.filter { $0.safety != .safe }
         let blockers = Set(cart.items.flatMap { model.blockingApps(for: $0) } + cart.jobs.compactMap(blockingName)).sorted()
         let sections = Dictionary(grouping: cart.items, by: \.category)
             .map { (category: $0.key, items: $0.value.sorted { $0.size > $1.size }) }
@@ -171,10 +168,6 @@ struct CartSheet: View {
                         .foregroundStyle(.green)
                         .transition(.opacity)
                 }
-                if !risky.isEmpty {
-                    Toggle("J'ai vérifié les \(plural(risky.count, "élément")) à vérifier ou risqués", isOn: $acknowledgedRisk)
-                        .toggleStyle(.checkbox)
-                }
                 if model.isRestoredScan, let date = model.lastScanDate {
                     Label("Ces éléments viennent de l'analyse \(date.relativeFrench) : leur taille a pu changer depuis.",
                           systemImage: "clock.arrow.circlepath")
@@ -188,19 +181,14 @@ struct CartSheet: View {
             .padding(.vertical, Theme.Space.l)
 
             HStack {
-                Button("Tout retirer") {
-                    model.emptyCart()
-                    dismiss()
-                }
-                .buttonStyle(.borderless)
                 Spacer()
-                Button("Annuler", role: .cancel) { dismiss() }
+                Button("Pas sûr", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button(permanent.isEmpty ? "Mettre à la Corbeille" : "Nettoyer") { model.cleanCart() }
+                Button("Supprimer", role: .destructive) { model.cleanCart() }
                     .buttonStyle(.borderedProminent)
-                    .tint(Theme.accent)
+                    .tint(.red)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(cart.isEmpty || model.isScanning || (!risky.isEmpty && !acknowledgedRisk))
+                    .disabled(cart.isEmpty || model.isScanning)
             }
             .padding(.horizontal, Theme.Space.xl)
             .padding(.bottom, Theme.Space.xl)

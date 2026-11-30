@@ -84,6 +84,8 @@ struct ContentView: View {
     private var showsCartBar: Bool {
         // iCloud Drive déplace, il ne nettoie pas : sa propre barre remplace le bac.
         if model.destination == .icloud { return false }
+        // Applications supprime directement : le bac n'y sert pas.
+        if model.destination == .apps { return false }
         return model.phase != .idle || !model.cart.isEmpty || model.isCleaning
     }
 }
@@ -93,7 +95,8 @@ struct SidebarView: View {
     // Sections repliables, mémorisées d'un lancement à l'autre.
     @AppStorage("sidebar.devExpanded") private var devExpanded = true
     @AppStorage("sidebar.macExpanded") private var macExpanded = true
-    @AppStorage("sidebar.followExpanded") private var followExpanded = true
+    // Clé renouvelée : « Suivi » démarre replié, même si l'ancienne valeur était enregistrée.
+    @AppStorage("sidebar.followExpanded.v2") private var followExpanded = false
     /// Ordre des sections, choisi en glissant leur titre (ou par clic droit).
     @AppStorage("sidebar.order") private var orderRaw = "dev,mac,follow"
     @State private var dropTarget: SidebarGroup?
