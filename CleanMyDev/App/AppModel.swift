@@ -573,6 +573,17 @@ final class AppModel {
         }
     }
 
+    /// Désinstalle tout de suite l'app affichée et ce qui est coché, sans passer par le bac ni la Corbeille.
+    func uninstallNow(_ job: UninstallJob) {
+        guard job.itemCount > 0, !isCleaning else { return }
+        isCleaning = true
+        progressText = "Suppression de \(job.app.name)…"
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let outcome = AppUninstaller.uninstall(job.app, leftovers: job.leftovers, removeApp: job.removeApp)
+            await self?.finishClean(outcome, jobs: [job])
+        }
+    }
+
     private func finishClean(_ outcome: CleanupOutcome, jobs: [UninstallJob]) {
         for job in jobs { uninstallJobs[job.app.path] = nil }
         uninstaller.didClean(jobs.filter(\.removeApp).map(\.app.path))
@@ -615,7 +626,8 @@ final class AppModel {
         guard !outcome.succeeded.isEmpty else {
             return Toast(symbol: "exclamationmark.circle.fill", title: "Rien n'a bougé", detail: ignoredText, isWarning: true)
         }
-        let allTrashed = outcome.succeeded.allSatisfy { if case .trash = $0.method { true } else { false } }
+        let allTrashed = !outcome.entries.contains { $0.succeeded && $0.method == "Suppression définitive" }
+            && outcome.succeeded.allSatisfy { if case .trash = $0.method { true } else { false } }
         let title = outcome.freed > 0
             ? outcome.freed.formattedBytes + (allTrashed ? " à la Corbeille" : " libérés")
             : "C'est fait"

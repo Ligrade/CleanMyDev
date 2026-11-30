@@ -67,7 +67,7 @@ struct AppsView: View {
             } else {
                 List(selection: Binding(get: { u.selectedPath }, set: { u.select($0) })) {
                     ForEach(u.visibleApps) { app in
-                        AppRow(app: app, inCart: model.uninstallJobs[app.path] != nil).tag(app.path)
+                        AppRow(app: app).tag(app.path)
                     }
                 }
                 .listStyle(.inset)
@@ -100,7 +100,7 @@ struct AppsView: View {
                     .font(.system(size: 44, weight: .light))
                     .foregroundStyle(Theme.accent)
                 Text("Désinstaller proprement").font(.title2.weight(.semibold))
-                Text("Choisissez une app ou glissez-la ici. CleanMyDev retrouve ses préférences, caches, conteneurs et agents de lancement sur le disque interne. Mettez-la dans le bac : l'app et toutes ses traces partent ensemble.")
+                Text("Choisissez une app ou glissez-la ici. CleanMyDev retrouve ses préférences, caches, conteneurs et agents de lancement sur le disque interne. Supprimez-la : l'app et toutes ses traces partent tout de suite.")
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: 420)
@@ -112,7 +112,6 @@ struct AppsView: View {
 
 private struct AppRow: View {
     let app: InstalledApp
-    var inCart = false
 
     var body: some View {
         HStack(spacing: Theme.Space.m) {
@@ -124,9 +123,6 @@ private struct AppRow: View {
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
-            if inCart {
-                Image(systemName: "tray.full.fill").font(.caption).foregroundStyle(Theme.accent).help("Dans le bac")
-            }
             if let size = app.size {
                 Text(size.formattedBytes).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             } else {
@@ -141,6 +137,7 @@ private struct AppRow: View {
 private struct AppDetail: View {
     @Environment(AppModel.self) private var model
     let app: InstalledApp
+    @State private var confirming = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -235,7 +232,7 @@ private struct AppDetail: View {
         }
     }
 
-    /// Ce que fera le bac, en une phrase.
+    /// Ce que fera la suppression, en une phrase.
     private var summary: String {
         let u = model.uninstaller
         let files = u.selectedLeftovers.count
@@ -272,18 +269,27 @@ private struct AppDetail: View {
                 .minimumScaleFactor(0.85)
                 .layoutPriority(1)
                 Spacer(minLength: Theme.Space.s)
-                Button {
-                    u.toggleCart()
+                Button(role: .destructive) {
+                    confirming = true
                 } label: {
-                    Label(u.isInCart ? "Retirer du bac" : "Mettre dans le bac",
-                          systemImage: u.isInCart ? "tray.and.arrow.up" : "tray.and.arrow.down")
+                    Label(model.isCleaning ? "Suppression…" : "Supprimer", systemImage: "trash")
                         .lineLimit(1)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
                 .controlSize(.large)
                 .fixedSize()
-                .disabled(u.isSearchingLeftovers || (!u.isInCart && count == 0))
-                .help(u.isInCart ? "Les cases cochées mettent le bac à jour" : "Le nettoyage se lance depuis le bac, en bas de la fenêtre")
+                .disabled(u.isSearchingLeftovers || count == 0 || model.isCleaning)
+                .help("Supprime tout de suite ce qui est coché, sans passer par la Corbeille")
+                .confirmationDialog("Supprimer définitivement \(plural(count, "élément")) ?",
+                                    isPresented: $confirming, titleVisibility: .visible) {
+                    Button("Supprimer \(u.totalToFree.formattedBytes)", role: .destructive) {
+                        if let job = u.draftJob { model.uninstallNow(job) }
+                    }
+                } message: {
+                    Text("\(summary) de \(app.name). Rien ne passe par la Corbeille : impossible de revenir en arrière."
+                         + (u.removeApp && app.isAppStore ? " macOS peut demander le mot de passe administrateur pour l'app." : ""))
+                }
             }
         }
         .padding(.horizontal, Theme.Space.xl)

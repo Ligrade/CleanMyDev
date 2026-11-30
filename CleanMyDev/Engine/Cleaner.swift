@@ -24,6 +24,28 @@ enum Cleaner {
         return resulting as URL?
     }
 
+    /// Suppression immédiate, sans passer par la Corbeille.
+    static let permanentDelete: Trasher = { url in
+        try FileManager.default.removeItem(at: url)
+        return nil
+    }
+
+    /// Supprime avec le mot de passe administrateur (fenêtre de macOS). Renvoie un motif d'échec, ou nil.
+    /// Le chemin est passé en argument, jamais collé dans le script : pas d'injection possible.
+    static func removeAsAdmin(_ path: String) -> String? {
+        let r = Shell.run("/usr/bin/osascript", [
+            "-e", "on run argv",
+            "-e", "do shell script \"/bin/rm -rf \" & quoted form of (item 1 of argv) with administrator privileges",
+            "-e", "end run", path,
+        ], timeout: 300)
+        if r.succeeded && !Paths.lexists(path) { return nil }
+        if r.stderr.contains("-128") { return "Suppression annulée." }
+        if r.stderr.localizedCaseInsensitiveContains("not permitted") || Paths.lexists(path) {
+            return "macOS bloque la suppression : autorisez CleanMyDev dans Réglages Système › Confidentialité et sécurité › Gestion des apps."
+        }
+        return r.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     static func clean(_ items: [CleanupItem], home: String = Paths.home,
                       runningBundleIDs: [String] = RunningApps.bundleIDs(),
                       trash: Trasher = systemTrash,
@@ -80,6 +102,7 @@ enum Cleaner {
                         var e = entry(for: item, succeeded: true, message: nil)
                         e.originalPath = path
                         e.trashedPath = resulting?.path
+                        if resulting == nil { e.method = "Suppression définitive" }
                         if paths.count > 1 {
                             e.title = item.title + " · " + (path as NSString).lastPathComponent
                             e.size = 0

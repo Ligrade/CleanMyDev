@@ -200,23 +200,38 @@ struct DashboardView: View {
         }
     }
 
+    /// Le tri de l'analyse : ce qui part sans réfléchir, puis ce qui demande une décision.
     private var purgeCard: some View {
-        let ranked = Ranking.recommendations(from: model.items.values, limit: 40)
+        let safe = model.items.values.filter { $0.isPreselected && $0.category != .largeFiles }.reduce(Int64(0)) { $0 + $1.size }
+        let toReview = max(0, model.grandTotal - safe)
+        let ranked = Ranking.recommendations(from: model.items.values, limit: 40).filter { $0.safety != .safe }
         let picks = Array((ranked.filter { model.blockingApps(for: $0).isEmpty } + ranked.filter { !model.blockingApps(for: $0).isEmpty }).prefix(4))
-        let safe = model.safeGrandTotal
-        return OverviewCard(title: "À purger", symbol: "sparkles", tint: .green,
+        return OverviewCard(title: "À trier", symbol: "line.3.horizontal.decrease.circle", tint: .green,
                             actionLabel: "Tout le classement", action: { model.destination = .all }) {
-            BigFigure(value: model.grandTotal.formattedBytes, caption: "récupérables",
-                      detail: safe > 0 ? "dont \(safe.formattedBytes) sans risque" : nil)
-            if picks.isEmpty {
-                Text("Rien de superflu pour l'instant.").font(.callout).foregroundStyle(.secondary)
+            if safe > 0 {
+                BigFigure(value: safe.formattedBytes, caption: "à purger sans risque")
             } else {
-                VStack(spacing: 2) {
-                    ForEach(picks) { item in
-                        CompactRow(category: item.category, title: item.title, size: item.size,
-                                   help: item.group) { model.destination = .category(item.category) }
+                BigFigure(value: "0 octet", caption: "rien à purger sans risque")
+            }
+            if toReview > 0 {
+                VStack(alignment: .leading, spacing: Theme.Space.s) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("À vérifier").font(.subheadline.weight(.semibold))
+                        Spacer(minLength: 4)
+                        Text(toReview.formattedBytes).font(.subheadline.monospacedDigit()).foregroundStyle(.orange)
+                    }
+                    Text("Gardez ce qui sert encore, jetez le reste.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(spacing: 2) {
+                        ForEach(picks) { item in
+                            CompactRow(category: item.category, title: item.title, size: item.size,
+                                       help: item.group) { model.destination = .category(item.category) }
+                        }
                     }
                 }
+            } else if safe == 0 {
+                Text("Rien de superflu pour l'instant.").font(.callout).foregroundStyle(.secondary)
             }
         }
     }

@@ -235,23 +235,35 @@ enum AppUninstaller {
                     lastModified: Paths.modificationDate(app.path), owningBundleIDs: app.allBundleIDs, regenerable: false)
     }
 
-    /// Désinstalle : l'app d'abord (si elle refuse de partir, rien d'autre n'est touché), puis ses restes.
+    /// Désinstalle tout de suite, sans Corbeille : l'app d'abord (si elle refuse de partir, rien d'autre
+    /// n'est touché), puis ses restes. Une app qui appartient à root (App Store, installeur) est supprimée
+    /// avec le mot de passe administrateur, comme le fait le Finder.
     static func uninstall(_ app: InstalledApp, leftovers: [CleanupItem], removeApp: Bool = true, home: String = Paths.home,
                           runningBundleIDs: [String] = RunningApps.bundleIDs(),
-                          trash: Cleaner.Trasher = Cleaner.systemTrash) -> CleanupOutcome {
+                          trash: Cleaner.Trasher = Cleaner.permanentDelete,
+                          adminRemove: @Sendable (String) -> String? = Cleaner.removeAsAdmin) -> CleanupOutcome {
         var outcome = CleanupOutcome()
         if removeApp {
-            let appOutcome = Cleaner.clean([bundleItem(for: app)], home: home, runningBundleIDs: runningBundleIDs,
+            let item = bundleItem(for: app)
+            var appOutcome = Cleaner.clean([item], home: home, runningBundleIDs: runningBundleIDs,
                                            trash: trash, allowedAppBundles: [app.path])
+            // Refus du système de fichiers (dossier de root) : on retente en administrateur.
+            if let failure = appOutcome.failures.first, failure.reason.contains("Permission"), Paths.lexists(app.path) {
+                if let reason = adminRemove(app.path) {
+                    appOutcome.failures = [(item, reason)]
+                    appOutcome.entries = [Cleaner.entry(for: item, succeeded: false, message: reason)]
+                } else {
+                    appOutcome = CleanupOutcome()
+                    appOutcome.freed = item.size
+                    appOutcome.succeeded = [item]
+                    appOutcome.entries = [Cleaner.entry(for: item, succeeded: true, message: "Supprimée avec le mot de passe administrateur.")]
+                }
+            }
             outcome.freed += appOutcome.freed
             outcome.succeeded += appOutcome.succeeded
             outcome.entries += appOutcome.entries
             if let failure = appOutcome.failures.first {
-                var reason = failure.reason
-                if app.isAppStore && reason.contains("Permission") {
-                    reason = "App de l'App Store protégée : supprimez-la depuis le Launchpad, puis relancez la recherche de restes."
-                }
-                outcome.failures.append((failure.item, reason))
+                outcome.failures.append(failure)
                 return outcome
             }
         }

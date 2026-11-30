@@ -198,10 +198,6 @@ struct SidebarView: View {
                 Image(systemName: "app.badge.checkmark").foregroundStyle(Theme.accent)
             }
             Spacer()
-            if !model.uninstallJobs.isEmpty {
-                Image(systemName: "tray.full.fill").font(.caption).foregroundStyle(Theme.accent)
-                    .help("Des apps sont dans le bac")
-            }
         }
         .tag(SidebarDestination.apps)
         row(.orphans)

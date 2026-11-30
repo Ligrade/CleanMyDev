@@ -21,9 +21,9 @@ final class UninstallerModel {
 
     private(set) var leftovers: [CleanupItem] = []
     private(set) var isSearchingLeftovers = false
-    /// Brouillon : ce qui partira si l'app est mise au panier. Regarder une app ne la met jamais au panier.
+    /// Ce qui partira à la suppression : tout ce qui peut partir est coché d'office.
     private(set) var leftoverSelection: Set<String> = []
-    var removeApp = true { didSet { syncCart() } }
+    var removeApp = true
     var dropError: String?
 
     weak var owner: AppModel?
@@ -95,9 +95,8 @@ final class UninstallerModel {
             isSearchingLeftovers = false
             return
         }
-        // Pendant la recherche, le panier n'est pas resynchronisé (le brouillon est encore vide).
         isSearchingLeftovers = true
-        removeApp = owner?.uninstallJobs[app.path]?.removeApp ?? true
+        removeApp = true
         leftoverTask = Task.detached(priority: .userInitiated) { [weak self] in
             let found = AppUninstaller.leftovers(for: app)
             await self?.setLeftovers(found, for: app.path)
@@ -107,12 +106,7 @@ final class UninstallerModel {
     private func setLeftovers(_ found: [CleanupItem], for path: String) {
         guard path == selectedPath else { return }
         leftovers = found
-        if let job = owner?.uninstallJobs[path] {
-            let ids = Set(job.leftovers.map(\.id))
-            leftoverSelection = Set(found.filter { ids.contains($0.id) }.map(\.id))
-        } else {
-            leftoverSelection = Set(found.filter(\.isPreselected).map(\.id))
-        }
+        leftoverSelection = Set(found.filter(\.isSelectable).map(\.id))
         isSearchingLeftovers = false
     }
 
@@ -124,34 +118,20 @@ final class UninstallerModel {
     /// Coche ou décoche d'un coup l'app et tous ses fichiers.
     func selectEverything(_ on: Bool) {
         leftoverSelection = on ? Set(leftovers.filter(\.isSelectable).map(\.id)) : []
-        removeApp = on // didSet resynchronise le bac
+        removeApp = on
     }
 
     func toggle(_ item: CleanupItem) {
         guard item.isSelectable else { return }
         if leftoverSelection.contains(item.id) { leftoverSelection.remove(item.id) } else { leftoverSelection.insert(item.id) }
-        syncCart()
     }
 
-    // MARK: Panier
+    // MARK: Suppression
 
-    var isInCart: Bool { selectedPath.map { owner?.uninstallJobs[$0] != nil } ?? false }
-
-    private var draftJob: UninstallJob? {
+    /// Ce qui partira si l'on supprime maintenant.
+    var draftJob: UninstallJob? {
         guard let app = selectedApp else { return nil }
         return UninstallJob(app: app, leftovers: selectedLeftovers, removeApp: removeApp)
-    }
-
-    /// Met l'app (et les restes cochés) au panier, ou l'en retire.
-    func toggleCart() {
-        guard let path = selectedPath else { return }
-        owner?.setJob(isInCart ? nil : draftJob, for: path)
-    }
-
-    /// Une fois au panier, chaque case cochée ou décochée met le panier à jour.
-    private func syncCart() {
-        guard isInCart, !isSearchingLeftovers, let path = selectedPath else { return }
-        owner?.setJob(draftJob, for: path)
     }
 
     /// Après un nettoyage : les apps parties quittent la liste, l'app affichée relance sa recherche.
