@@ -65,7 +65,7 @@ enum CleanupCategory: String, Codable, Sendable, CaseIterable, Identifiable {
         case .devCaches: "npm, pnpm, pip, uv, cargo, Go, Gradle, Homebrew…"
         case .aiTools: "Claude Code, Claude, Cursor, VS Code, modèles locaux"
         case .projects: "Dépôts, worktrees, copies et dépendances par projet"
-        case .orphans: "Fichiers laissés par des apps désinstallées"
+        case .orphans: "Fichiers d'apps désinstallées, albums retirés de Musique"
         case .systemJunk: "Caches d'apps, journaux, rapports de plantage"
         case .installed: "Paquets Homebrew et polices que vous avez ajoutés"
         case .largeFiles: "Fichiers volumineux dans vos dossiers personnels"

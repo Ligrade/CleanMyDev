@@ -8,7 +8,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "0.2.2"
+    MARKETING_VERSION: "0.2.3"
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGN_IDENTITY: "BoostMyMac Dev (local)"
     CODE_SIGN_STYLE: Manual
@@ -30,6 +30,7 @@ targets:
         LSApplicationCategoryType: public.app-category.utilities
         LSMinimumSystemVersion: "$(MACOSX_DEPLOYMENT_TARGET)"
         NSHumanReadableCopyright: "Ligrade"
+        NSAppleMusicUsageDescription: "CleanMyDev lit votre bibliothèque Musique pour repérer les albums retirés dont les fichiers sont restés sur le Mac."
         NSAppleEventsUsageDescription: "CleanMyDev pilote le Finder pour afficher les éléments analysés et vider la Corbeille."
     settings:
       base:

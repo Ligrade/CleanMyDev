@@ -381,7 +381,8 @@ final class AppModel {
                     return ScanBatch(categories: [.projects], items: result.items, families: result.families, partial: false)
                 }
                 group.addTask {
-                    ScanBatch(categories: [.orphans], items: OrphanScanner.scan(progress: report), families: nil, partial: false)
+                    ScanBatch(categories: [.orphans], items: OrphanScanner.scan(progress: report) + MusicScanner.scan(progress: report),
+                              families: nil, partial: false)
                 }
                 group.addTask {
                     ScanBatch(categories: [.largeFiles], items: LargeFileScanner.scan(progress: report), families: nil, partial: false)

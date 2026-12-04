@@ -690,4 +690,26 @@ final class BuildNoindexTests: XCTestCase {
         let items = ProjectScanner.analyse(projectAt: path, home: f.home)?.items ?? []
         XCTAssertFalse(items.contains { $0.title == "build.noindex" })
     }
+
+    func testMusicStraysOnlyFlagsUnreferencedFiles() throws {
+        let f = try Fixture()
+        let root = f.home + "/Music/Music/Media.localized/Music"
+        f.write("Music/Music/Media.localized/Music/Artiste/Gardé/01 A.m4a")
+        f.write("Music/Music/Media.localized/Music/Artiste/Retiré/01 B.m4a")
+        f.write("Music/Music/Media.localized/Music/Artiste/Retiré/cover.jpg")
+        f.write("Music/Music/Media.localized/Music/Artiste/Partiel/01 C.m4a")
+        f.write("Music/Music/Media.localized/Music/Artiste/Partiel/02 D.m4a")
+        // Musique stocke les accents décomposés : la comparaison doit les rapprocher.
+        let referenced: Set<String> = [
+            root + "/Artiste/Gardé/01 A.m4a".decomposedStringWithCanonicalMapping,
+            root + "/Artiste/Partiel/01 C.m4a",
+        ].reduce(into: []) { $0.insert(MusicScanner.key($1)) }
+        let items = MusicScanner.strays(roots: [root], referenced: referenced, home: f.home)
+        XCTAssertEqual(items.count, 2)
+        let album = items.first { $0.title.hasPrefix("Retiré") }
+        XCTAssertEqual(album?.path, root + "/Artiste/Retiré")
+        let partial = items.first { $0.title.hasPrefix("Partiel") }
+        XCTAssertEqual(partial?.allPaths, [root + "/Artiste/Partiel/02 D.m4a"])
+        XCTAssertTrue(items.allSatisfy { $0.safety == .review && !$0.isPreselected })
+    }
 }
