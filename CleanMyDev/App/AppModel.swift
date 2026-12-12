@@ -10,6 +10,7 @@ enum SidebarDestination: Hashable {
     case apps
     case running
     case icloud
+    case localAlbums
     case history
 }
 
@@ -84,6 +85,12 @@ final class AppModel {
     private(set) var icloudFiles: [ICloudFile] = []
     private(set) var isScanningICloud = false
     private(set) var icloudScannedAt: Date?
+    /// Albums de Musique dont des fichiers sont sur ce Mac (si l'option est activée).
+    private(set) var localAlbums: [LocalAlbum] = []
+    private(set) var isReadingLocalAlbums = false
+    private(set) var localAlbumsReadAt: Date?
+    /// Bibliothèque Musique illisible : dit à l'écran, avec l'endroit où autoriser l'accès.
+    private(set) var localAlbumsProblem: String?
     /// Fichiers iCloud en cours de déplacement.
     private(set) var movingICloudIDs: Set<String> = []
 
@@ -374,6 +381,7 @@ final class AppModel {
         refreshSystemInfo()
         scannedVolumeKeys = Set(volumes.filter(\.isEnabled).map(\.key))
         if Preferences.shared.scansICloud { scanICloud() }
+        if Preferences.shared.showsLocalAlbums { readLocalAlbums() }
 
         let report: @Sendable (String) -> Void = { [weak self] text in
             Task { @MainActor in self?.progressText = text }
@@ -645,6 +653,11 @@ final class AppModel {
         let ignored = outcome.failures.count
         let ignoredText = ignored > 0 ? "\(ignored) ignoré\(ignored > 1 ? "s" : "") · voir l'Historique" : nil
         guard !outcome.succeeded.isEmpty else {
+            // Musique a été modifiée même si aucun fichier n'est parti : ce n'est pas « rien ».
+            if outcome.removedFromMusic > 0 {
+                return Toast(symbol: "exclamationmark.circle.fill", title: "Retiré de Musique",
+                             detail: "Des fichiers sont restés en place · voir l'Historique", isWarning: true)
+            }
             return Toast(symbol: "exclamationmark.circle.fill", title: "Rien n'a bougé", detail: ignoredText, isWarning: true)
         }
         let allTrashed = !outcome.entries.contains { $0.succeeded && $0.method == "Suppression définitive" }
@@ -665,6 +678,61 @@ final class AppModel {
             // Une pastille plus récente reste affichée.
             if self?.toast?.id == id { self?.toast = nil }
         }
+    }
+
+    // MARK: Albums sur ce Mac
+
+    func setShowsLocalAlbums(_ enabled: Bool) {
+        Preferences.shared.showsLocalAlbums = enabled
+        if enabled {
+            readLocalAlbums()
+        } else {
+            localAlbums = []
+            localAlbumsReadAt = nil
+            localAlbumsProblem = nil
+            if destination == .localAlbums { destination = .overview }
+        }
+    }
+
+    func readLocalAlbums() {
+        guard !isReadingLocalAlbums else { return }
+        isReadingLocalAlbums = true
+        Task { [weak self] in
+            let result = await Task.detached(priority: .utility) {
+                LocalAlbums.readLibrary().map { LocalAlbums.albums(from: $0) }
+            }.value
+            guard let self else { return }
+            self.isReadingLocalAlbums = false
+            guard Preferences.shared.showsLocalAlbums else { return }
+            switch result {
+            case let .success(albums):
+                self.localAlbums = albums
+                self.localAlbumsProblem = nil
+            case let .failure(.unreadable(message)):
+                self.localAlbums = []
+                self.localAlbumsProblem = message
+            }
+            self.localAlbumsReadAt = Date()
+        }
+    }
+
+    /// Retire ces albums de Musique puis met leurs fichiers à la Corbeille (après confirmation dans l'écran).
+    func removeLocalAlbums(_ albums: [LocalAlbum]) {
+        guard !albums.isEmpty, !isCleaning, keptStoreProblem == nil, ScanReport.outputDirectory == nil else { return }
+        isCleaning = true
+        progressText = "Retrait de Musique…"
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let outcome = LocalAlbums.remove(albums)
+            await self?.finishRemovingLocalAlbums(outcome)
+        }
+    }
+
+    private func finishRemovingLocalAlbums(_ outcome: CleanupOutcome) {
+        let gone = Set(outcome.succeeded.map(\.id))
+        localAlbums.removeAll { gone.contains($0.id) }
+        finishClean(outcome, jobs: [])
+        // Après un échec, Musique a pu changer en partie : la liste est relue plutôt que devinée.
+        if !outcome.failures.isEmpty { readLocalAlbums() }
     }
 
     // MARK: iCloud Drive
@@ -777,6 +845,7 @@ final class AppModel {
         let ignored = AppSettings.ignoredFolders
         let gone = items.values.filter { AppSettings.isIgnored($0.allPaths, in: ignored) }.map(\.id)
         let goneEnvs = families.flatMap(\.environments).map(\.path).filter { AppSettings.isIgnored([$0], in: ignored) }
+        localAlbums.removeAll { AppSettings.isIgnored($0.item.allPaths, in: ignored) }
         guard !gone.isEmpty || !goneEnvs.isEmpty else { return }
         for id in gone { items[id] = nil; selection.remove(id) }
         pruneFamilies(removedRoots: goneEnvs)

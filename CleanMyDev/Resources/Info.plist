@@ -24,10 +24,10 @@
 	<string>public.app-category.utilities</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
-	<key>NSAppleMusicUsageDescription</key>
-	<string>CleanMyDev lit votre bibliothèque Musique pour repérer les albums retirés dont les fichiers sont restés sur le Mac.</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>CleanMyDev pilote le Finder pour afficher les éléments analysés et vider la Corbeille.</string>
+	<string>CleanMyDev pilote le Finder pour afficher les éléments analysés et vider la Corbeille, et Musique pour retirer de la bibliothèque les albums que vous choisissez.</string>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>CleanMyDev lit votre bibliothèque Musique pour repérer les albums retirés dont les fichiers sont restés sur le Mac, et pour lister les albums dont les fichiers occupent ce Mac.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Ligrade</string>
 </dict>

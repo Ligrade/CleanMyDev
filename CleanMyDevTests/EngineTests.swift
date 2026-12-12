@@ -1167,3 +1167,158 @@ final class LastFixesTests: XCTestCase {
         XCTAssertFalse(Shell.run("/usr/bin/true", []).timedOut)
     }
 }
+
+final class LocalAlbumsTests: XCTestCase {
+    private func tracks(_ f: Fixture) -> [LibraryTrack] {
+        f.write("Music/Music/Media.localized/Music/Artiste A/Gros/01.m4a", bytes: 3_000)
+        f.write("Music/Music/Media.localized/Music/Artiste A/Gros/02.m4a", bytes: 3_000)
+        f.write("Music/Music/Media.localized/Music/Artiste B/Petit/01.m4a", bytes: 1_000)
+        let base = f.home + "/Music/Music/Media.localized/Music/"
+        return [
+            LibraryTrack(persistentID: "00000000000000A1", artist: "Artiste A", album: "Gros", path: base + "Artiste A/Gros/01.m4a"),
+            LibraryTrack(persistentID: "00000000000000A2", artist: "Artiste A", album: "Gros", path: base + "Artiste A/Gros/02.m4a"),
+            LibraryTrack(persistentID: "00000000000000B1", artist: "Artiste B", album: "Petit", path: base + "Artiste B/Petit/01.m4a"),
+            // Dans le nuage, sur un disque externe ou disparu : pas sur ce Mac.
+            LibraryTrack(persistentID: "00000000000000C1", artist: "Artiste C", album: "Nuage", path: nil),
+            LibraryTrack(persistentID: "00000000000000D1", artist: "Artiste D", album: "SSD", path: "/Volumes/SSD/Music/x.m4a"),
+            LibraryTrack(persistentID: "00000000000000E1", artist: "Artiste E", album: "Parti", path: base + "absent.m4a"),
+        ]
+    }
+
+    func testAlbumsOnThisMacSortedBySize() throws {
+        let f = try Fixture()
+        let albums = LocalAlbums.albums(from: tracks(f), home: f.home)
+        XCTAssertEqual(albums.map(\.title), ["Gros", "Petit"])
+        XCTAssertEqual(albums.first?.tracks.count, 2)
+        XCTAssertEqual(albums.first?.size, 6_000)
+        XCTAssertEqual(albums.first?.artist, "Artiste A")
+        XCTAssertTrue(albums.allSatisfy { !$0.item.isPreselected && $0.item.isSelectable && $0.item.identities?.count == $0.tracks.count })
+    }
+
+    func testRemovesFromMusicThenTrashes() throws {
+        let f = try Fixture()
+        let albums = LocalAlbums.albums(from: tracks(f), home: f.home)
+        final class Calls: @unchecked Sendable { var ids: [[String]] = [] }
+        let calls = Calls()
+        let outcome = LocalAlbums.remove([albums[0]], home: f.home,
+                                         removeFromLibrary: { calls.ids.append($0); return nil }, trash: f.trasher)
+        XCTAssertEqual(calls.ids, [["00000000000000A1", "00000000000000A2"]])
+        XCTAssertTrue(outcome.failures.isEmpty, "\(outcome.failures.map(\.reason))")
+        XCTAssertFalse(f.exists("Music/Music/Media.localized/Music/Artiste A/Gros/01.m4a"))
+        XCTAssertEqual(outcome.entries.filter(\.succeeded).count, 2)
+        XCTAssertTrue(outcome.entries.allSatisfy { $0.message?.contains("pas l'album dans Musique") ?? false })
+    }
+
+    func testFilesUntouchedWhenMusicRefusesOrFileChanged() throws {
+        let f = try Fixture()
+        let albums = LocalAlbums.albums(from: tracks(f), home: f.home)
+        // Musique refuse : les fichiers restent.
+        let refused = LocalAlbums.remove([albums[1]], home: f.home, removeFromLibrary: { _ in "refus" }, trash: f.trasher)
+        XCTAssertTrue(refused.failures.first?.reason.contains("fichiers laissés en place") ?? false)
+        XCTAssertTrue(f.exists("Music/Music/Media.localized/Music/Artiste B/Petit/01.m4a"))
+
+        // Fichier remplacé depuis la lecture (renommé de côté puis recréé en dossier) : Musique n'est même pas sollicitée.
+        try FileManager.default.moveItem(atPath: f.home + "/Music/Music/Media.localized/Music/Artiste A/Gros/02.m4a", toPath: f.outside + "/02.m4a")
+        f.mkdir("Music/Music/Media.localized/Music/Artiste A/Gros/02.m4a")
+        final class Flag: @unchecked Sendable { var called = false }
+        let flag = Flag()
+        let changed = LocalAlbums.remove([albums[0]], home: f.home, removeFromLibrary: { _ in flag.called = true; return nil }, trash: f.trasher)
+        XCTAssertFalse(flag.called)
+        XCTAssertTrue(changed.failures.first?.reason.contains("a changé depuis l'analyse") ?? false)
+        XCTAssertTrue(f.exists("Music/Music/Media.localized/Music/Artiste A/Gros/01.m4a"))
+    }
+
+    func testSharedCloudAndIgnoredAlbums() throws {
+        let f = try Fixture()
+        f.write("Music/Music/Media.localized/Music/X/Partage/01.m4a", bytes: 2_000)
+        f.write("Music/Music/Media.localized/Music/Y/Nuage/01.m4a", bytes: 2_000)
+        f.write("Music/Music/Media.localized/Music/Z/Ignore/01.m4a", bytes: 2_000)
+        let base = f.home + "/Music/Music/Media.localized/Music/"
+        let tracks = [
+            LibraryTrack(persistentID: "01", artist: "X", album: "Partage", path: base + "X/Partage/01.m4a"),
+            // Même fichier cité par une compilation.
+            LibraryTrack(persistentID: "02", artist: "Divers", album: "Compilation", path: base + "X/Partage/01.m4a"),
+            LibraryTrack(persistentID: "03", artist: "Y", album: "Nuage", path: base + "Y/Nuage/01.m4a", isCloudOrProtected: true),
+            LibraryTrack(persistentID: "04", artist: "Z", album: "Ignore", path: base + "Z/Ignore/01.m4a"),
+        ]
+        let albums = LocalAlbums.albums(from: tracks, home: f.home, ignored: [base + "Z"])
+        XCTAssertEqual(Set(albums.map(\.title)), ["Partage", "Compilation", "Nuage"])
+        XCTAssertTrue(albums.allSatisfy { !$0.item.isSelectable })
+        XCTAssertTrue(albums.first { $0.title == "Nuage" }?.item.protectedReason?.contains("Supprimer le téléchargement") ?? false)
+        XCTAssertTrue(albums.first { $0.title == "Partage" }?.item.protectedReason?.contains("autre morceau") ?? false)
+    }
+
+    func testReplacedTrackFileIsRefused() throws {
+        let f = try Fixture()
+        f.write("Music/Music/Media.localized/Music/A/B/01.m4a", bytes: 2_000)
+        let path = f.home + "/Music/Music/Media.localized/Music/A/B/01.m4a"
+        let album = try XCTUnwrap(LocalAlbums.albums(from: [LibraryTrack(persistentID: "01", artist: "A", album: "B", path: path)],
+                                                    home: f.home, ignored: []).first)
+        // Autre fichier ordinaire au même chemin (l'original est gardé de côté pour ne pas réutiliser l'inode).
+        try FileManager.default.moveItem(atPath: path, toPath: f.outside + "/01.m4a")
+        f.write("Music/Music/Media.localized/Music/A/B/01.m4a", bytes: 2_000)
+        final class Flag: @unchecked Sendable { var called = false }
+        let flag = Flag()
+        let outcome = LocalAlbums.remove([album], home: f.home, removeFromLibrary: { _ in flag.called = true; return nil }, trash: f.trasher)
+        XCTAssertFalse(flag.called)
+        XCTAssertTrue(outcome.failures.first?.reason.contains("a changé") ?? false)
+    }
+
+    func testRemovalResultParsing() {
+        func out(_ status: Int32, _ stdout: String, _ stderr: String = "", timedOut: Bool = false) -> Shell.Output {
+            Shell.Output(status: status, stdout: stdout, stderr: stderr, timedOut: timedOut)
+        }
+        XCTAssertNil(LocalAlbums.removalProblem(out(0, "3\n"), expected: 3))
+        XCTAssertTrue(LocalAlbums.removalProblem(out(0, "2\n"), expected: 3)?.contains("partiel") ?? false)
+        XCTAssertTrue(LocalAlbums.removalProblem(out(1, "", "execution error: introuvable (9001)"), expected: 3)?.contains("rien n'a été retiré") ?? false)
+        // Format réel d'osascript : position dans le script, puis le message et le numéro.
+        XCTAssertTrue(LocalAlbums.removalProblem(out(1, "", "48:57: execution error: 2 (9002)\n"), expected: 3)?.contains("2 morceau(x) sur 3") ?? false)
+        XCTAssertTrue(LocalAlbums.removalProblem(out(15, "", timedOut: true), expected: 3)?.contains("à temps") ?? false)
+    }
+
+    @MainActor
+    func testOutsideMediaFolderUnknownAlbumsIgnoredAndToast() throws {
+        let f = try Fixture()
+        let media = f.home + "/Music/Music/Media.localized/Music/"
+        f.write("Documents/Sons/a.m4a", bytes: 1_000)
+        f.write("Music/Music/Media.localized/Music/Inconnu/Un/01.m4a", bytes: 1_000)
+        f.write("Music/Music/Media.localized/Music/Inconnu/Deux/01.m4a", bytes: 1_000)
+        let albums = LocalAlbums.albums(from: [
+            LibraryTrack(persistentID: "01", artist: "A", album: "Hors", path: f.home + "/Documents/Sons/a.m4a"),
+            LibraryTrack(persistentID: "02", artist: "", album: "", path: media + "Inconnu/Un/01.m4a"),
+            LibraryTrack(persistentID: "03", artist: "", album: "", path: media + "Inconnu/Deux/01.m4a"),
+        ], home: f.home, ignored: [])
+        XCTAssertEqual(albums.count, 3, "deux morceaux sans album dans deux dossiers ne sont pas fondus")
+        let outside = try XCTUnwrap(albums.first { $0.title == "Hors" })
+        XCTAssertTrue(outside.item.protectedReason?.contains("hors du dossier Musique") ?? false)
+        XCTAssertTrue(albums.filter { $0.title != "Hors" }.allSatisfy(\.item.isSelectable))
+
+        // Dossier ignoré après la lecture : refusé, Musique n'est pas sollicitée.
+        let unknown = try XCTUnwrap(albums.first { $0.title.contains("Un") })
+        final class Flag: @unchecked Sendable { var called = false }
+        let flag = Flag()
+        let ignoredOutcome = LocalAlbums.remove([unknown], home: f.home, ignored: [media + "Inconnu/Un"],
+                                                removeFromLibrary: { _ in flag.called = true; return nil }, trash: f.trasher)
+        XCTAssertFalse(flag.called)
+        XCTAssertEqual(ignoredOutcome.failures.count, 1)
+
+        // Retrait partiel : Musique a changé, la pastille ne dit pas « Rien n'a bougé ».
+        let partial = LocalAlbums.remove([unknown], home: f.home, ignored: [],
+                                         removeFromLibrary: { _ in "Retrait partiel : 1 morceau(x) sur 2 retiré(s) de Musique." }, trash: f.trasher)
+        XCTAssertEqual(partial.removedFromMusic, 1)
+        XCTAssertTrue(partial.entries.first?.message?.hasPrefix("Retiré de Musique en partie") ?? false)
+        XCTAssertEqual(AppModel.cleanToast(for: partial).title, "Retiré de Musique")
+
+        // Corbeille en échec après le retrait : l'Historique le dit aussi.
+        let failing: Cleaner.Trasher = { _ in throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError) }
+        let trashFailed = LocalAlbums.remove([unknown], home: f.home, ignored: [], removeFromLibrary: { _ in nil }, trash: failing)
+        XCTAssertTrue(trashFailed.entries.allSatisfy { $0.message?.hasPrefix("Retiré de Musique") ?? false })
+        XCTAssertEqual(AppModel.cleanToast(for: trashFailed).title, "Retiré de Musique")
+    }
+
+    func testRemoveScriptCompiles() throws {
+        let f = try Fixture()
+        let r = Shell.run("/usr/bin/osacompile", ["-o", f.root + "/musique.scpt"] + LocalAlbums.removeScript.flatMap { ["-e", $0] }, timeout: 60)
+        XCTAssertEqual(r.status, 0, r.stderr)
+    }
+}

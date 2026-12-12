@@ -348,6 +348,16 @@ private struct StorageSettings: View {
             }
 
             Section {
+                Toggle(isOn: Binding(get: { Preferences.shared.showsLocalAlbums }, set: { model.setShowsLocalAlbums($0) })) {
+                    Label("Lister les albums de Musique stockés sur ce Mac", systemImage: "music.note.list")
+                }
+            } header: {
+                Text("Musique")
+            } footer: {
+                Text("Ajoute « Albums sur ce Mac » dans la barre latérale : les albums de la bibliothèque Musique dont les fichiers occupent le disque interne. Un album choisi est retiré de Musique, puis ses fichiers vont à la Corbeille.")
+            }
+
+            Section {
                 if ignored.isEmpty {
                     Text("Aucun dossier ignoré.").foregroundStyle(.secondary)
                 }

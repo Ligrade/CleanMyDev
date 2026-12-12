@@ -80,6 +80,8 @@ final class Preferences {
     var preselectsSafe: Bool { didSet { save(preselectsSafe, "preselectsSafe2") } }
     /// Lister les plus gros fichiers d'iCloud Drive (désactivé par défaut).
     var scansICloud: Bool { didSet { save(scansICloud, "scansICloud") } }
+    /// Lister les albums de Musique dont les fichiers sont sur ce Mac (désactivé par défaut).
+    var showsLocalAlbums: Bool { didSet { save(showsLocalAlbums, "showsLocalAlbums") } }
 
     private let defaults = UserDefaults.standard
     private static let prefix = "pref."
@@ -95,6 +97,7 @@ final class Preferences {
         showsSidebarSizes = bool("showsSidebarSizes", true)
         preselectsSafe = bool("preselectsSafe2", false)
         scansICloud = bool("scansICloud", false)
+        showsLocalAlbums = bool("showsLocalAlbums", false)
     }
 
     private func save(_ value: Any, _ key: String) {

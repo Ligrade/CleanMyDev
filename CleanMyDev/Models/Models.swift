@@ -206,6 +206,8 @@ struct CleanupOutcome: Sendable {
     var entries: [HistoryEntry] = []
     /// Éléments refusés par le système de fichiers faute de droits (ex. app installée par root).
     var permissionDeniedIDs: Set<String> = []
+    /// Albums déjà retirés de Musique (en tout ou en partie), même si leurs fichiers n'ont pas bougé.
+    var removedFromMusic = 0
 }
 
 /// Erreurs non bloquantes remontées pendant l'analyse.

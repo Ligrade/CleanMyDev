@@ -193,11 +193,12 @@ enum Cleaner {
 
     /// Premier chemin encore présent qui n'est plus l'élément relevé à l'analyse (voir `FileIdentity.isSameItem`).
     /// Sans identité enregistrée (ancienne analyse), pas de vérification ; un chemin disparu est géré plus loin.
-    static func changedSinceScan(_ item: CleanupItem) -> String? {
+    /// `strict` : l'inode compte aussi pour les fichiers ordinaires (ex. morceaux de Musique).
+    static func changedSinceScan(_ item: CleanupItem, strict: Bool = false) -> String? {
         guard let identities = item.identities else { return nil }
         return item.allPaths.first { path in
             guard let expected = identities[path], let current = FileIdentity.of(path) else { return false }
-            return !expected.isSameItem(as: current)
+            return strict ? expected != current : !expected.isSameItem(as: current)
         }
     }
 

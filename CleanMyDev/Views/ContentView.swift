@@ -21,6 +21,7 @@ struct ContentView: View {
                 case .apps: AppsView()
                 case .running: RunningView()
                 case .icloud: ICloudView()
+                case .localAlbums: LocalAlbumsView()
                 case .history: HistoryView()
                 }
             }
@@ -90,6 +91,8 @@ struct ContentView: View {
     private var showsCartBar: Bool {
         // iCloud Drive déplace, il ne nettoie pas : sa propre barre remplace le bac.
         if model.destination == .icloud { return false }
+        // Albums sur ce Mac : sa propre barre, car le retrait passe d'abord par Musique.
+        if model.destination == .localAlbums { return false }
         // Applications supprime directement : le bac n'y sert pas.
         if model.destination == .apps { return false }
         return model.phase != .idle || !model.cart.isEmpty || model.isCleaning
@@ -230,6 +233,24 @@ struct SidebarView: View {
             }
             .tag(SidebarDestination.icloud)
         }
+        if Preferences.shared.showsLocalAlbums {
+            HStack {
+                Label {
+                    Text("Albums sur ce Mac")
+                } icon: {
+                    Image(systemName: "music.note.list").foregroundStyle(Theme.accent)
+                }
+                Spacer()
+                if model.isReadingLocalAlbums {
+                    ProgressView().controlSize(.mini)
+                } else if Preferences.shared.showsSidebarSizes, !model.localAlbums.isEmpty {
+                    Text(model.localAlbums.reduce(Int64(0)) { $0 + $1.size }.formattedBytes)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .tag(SidebarDestination.localAlbums)
+        }
         case .follow:
         HStack {
             Label {
@@ -284,7 +305,7 @@ struct SidebarView: View {
             }
     }
 
-    private static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2"
+    private static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.4"
 
     private func diskRow(name: String, path: String, symbol: String, available: Int64, used: Int64, total: Int64,
                          tint: Color, dimmed: Bool = false) -> some View {
