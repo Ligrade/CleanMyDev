@@ -355,6 +355,15 @@ enum ProjectScanner {
             }
             var protectedReason: String?
             if case let .refused(reason) = guardrail.check(artifactPath) { protectedReason = reason }
+            if protectedReason == nil {
+                let check = artifactCheck(artifactPath, inRepository: isGit)
+                protectedReason = check.reason
+                // Recherche de clés inachevée : on ne peut pas dire « sans clé », donc jamais coché d'office.
+                if check.reason == nil && check.keySearchIncomplete {
+                    safety = max(safety, .review)
+                    detailParts.append("recherche de clés incomplète")
+                }
+            }
             let relative = artifactPath.hasPrefix(path + "/") ? String(artifactPath.dropFirst(path.count + 1)) : spec.name
             items.append(CleanupItem(
                 id: "artifact|" + artifactPath, title: relative, detail: detailParts.joined(separator: " · "),
@@ -399,6 +408,124 @@ enum ProjectScanner {
         return result
     }
 
+    // MARK: - Protections avant suppression
+
+    /// Le chemin est-il dans un dépôt git ? Cherche un `.git` en remontant, sans lancer git (qui peut être en panne).
+    static func isInsideGitRepository(_ path: String) -> Bool {
+        var dir = path
+        while dir != "/" && !dir.isEmpty {
+            if Paths.lexists(dir + "/.git") { return true }
+            dir = (dir as NSString).deletingLastPathComponent
+        }
+        return false
+    }
+
+    /// Motif de protection si git suit des fichiers dans `parent/name` (ex. dossier build commité de force).
+    /// Si git échoue ou expire dans un dépôt, on protège par prudence ; hors dépôt, rien à vérifier.
+    static func trackedFilesReason(name: String, parent: String, inRepository: Bool) -> String? {
+        let r = Shell.run(GitInspector.gitPath, ["-C", parent, "ls-files", "-z", "--", ":(literal)" + name], timeout: 20)
+        if r.status == 0 {
+            let count = r.stdout.split(separator: "\0").count
+            return count == 0 ? nil : "\(count) fichier\(count > 1 ? "s" : "") suivi\(count > 1 ? "s" : "") par git à l'intérieur"
+        }
+        // Dans un dépôt, tout échec (dépôt abîmé, délai dépassé…) protège ; hors dépôt, git n'a rien à dire.
+        return inRepository || isInsideGitRepository(parent) ? "Impossible de vérifier les fichiers suivis par git" : nil
+    }
+
+    /// Vérifications d'un artefact, à l'analyse puis de nouveau juste avant de le supprimer :
+    /// fichiers suivis par git, puis clé de déploiement dans une sortie de compilation.
+    static func artifactCheck(_ path: String, inRepository: Bool = false) -> (reason: String?, keySearchIncomplete: Bool) {
+        let name = (path as NSString).lastPathComponent
+        let parent = (path as NSString).deletingLastPathComponent
+        if let reason = trackedFilesReason(name: name, parent: parent, inRepository: inRepository) { return (reason, false) }
+        guard keySearchedArtifacts.contains(name) else { return (nil, false) }
+        let search = keyFiles(in: path)
+        if let key = search.files.first { return (keyReason(key), false) }
+        return (nil, !search.complete)
+    }
+
+    static func keyReason(_ key: String) -> String {
+        "Contient une clé (" + key + ") : mettez-la à l'abri avant de supprimer"
+    }
+
+    /// Sorties de compilation où une clé de déploiement ou de signature peut se trouver.
+    /// Jamais node_modules ni .venv : ils contiennent des certificats légitimes (certifi, jeux de tests).
+    static let keySearchedArtifacts: Set<String> = ["target", ".build", "build", "build.noindex", "dist", "out", "DerivedData"]
+
+    /// Dossiers volumineux qui ne contiennent jamais de clé : empreintes et compilation incrémentale de Rust
+    /// (.fingerprint porte des noms comme « lib-solana-keypair.json »), index et caches de modules Xcode,
+    /// sources de paquets SwiftPM téléchargés (jeux de tests, comme node_modules).
+    static let keylessDirectories: Set<String> = [".git", ".fingerprint", "incremental", "ModuleCache.noindex", "Index.noindex", "checkouts"]
+
+    /// Dépendances tierces d'un projet : leurs certificats de test ne sont pas des clés du projet.
+    static let dependencyDirectories: Set<String> = ["node_modules", ".venv", "venv", "Pods", ".tox", "vendor"]
+
+    /// Clé Solana (target/deploy/<programme>-keypair.json), keystore Android/Java, certificat de signature.
+    /// Pas de .pem ni de .key : trop courants dans les dépendances.
+    static func isKeyFile(_ name: String) -> Bool {
+        let n = name.lowercased()
+        if n == "keypair.json" || n.hasSuffix("-keypair.json") { return true }
+        return [".keystore", ".jks", ".p12", ".pfx", ".p8"].contains { n.hasSuffix($0) }
+    }
+
+    /// Clés trouvées dans `root` (chemins relatifs), en largeur d'abord pour voir vite target/deploy.
+    /// `complete` est faux si la recherche a été tronquée (trop d'entrées, trop profond, dossier illisible) :
+    /// une recherche tronquée sans résultat ne vaut pas « sans clé ».
+    static func keyFiles(in root: String, skipping: Set<String> = keylessDirectories,
+                         maxDepth: Int = 32, maxEntries: Int = 100_000, maxFiles: Int = 50,
+                         matching: (String) -> Bool = isKeyFile) -> (files: [String], complete: Bool) {
+        let fm = FileManager.default
+        var queue: [(String, Int)] = [(root, 0)]
+        var index = 0
+        var seen = 0
+        var files: [String] = []
+        var complete = true
+        while index < queue.count {
+            let (dir, depth) = queue[index]
+            index += 1
+            guard let children = try? fm.contentsOfDirectory(atPath: dir) else { complete = false; continue }
+            for child in children {
+                seen += 1
+                if seen > maxEntries { return (files, false) }
+                let full = dir + "/" + child
+                let isDir = Paths.isDirectory(full) // lstat : un lien n'est jamais suivi
+                if !isDir && matching(child) {
+                    files.append(String(full.dropFirst(root.count + 1)))
+                    if files.count >= maxFiles { return (files, complete) }
+                }
+                guard isDir, !skipping.contains(child) else { continue }
+                if depth < maxDepth { queue.append((full, depth + 1)) } else { complete = false }
+            }
+        }
+        return (files, complete)
+    }
+
+    /// Fichier d'environnement (« .env », « .env.local »…) : souvent ignoré par git, souvent plein de secrets.
+    static func isEnvFile(_ name: String) -> Bool {
+        name == ".env" || name.hasPrefix(".env.")
+    }
+
+    /// Clé ou .env non suivi par git dans un worktree : `git worktree remove` efface définitivement les fichiers
+    /// ignorés. Les fichiers suivis restent dans le dépôt. Un .env identique, octet pour octet, au même chemin dans
+    /// le dépôt principal n'est qu'une copie : il ne protège pas. Le contenu n'est jamais affiché ni journalisé.
+    /// Dépendances tierces écartées (certificats de test).
+    static func worktreeKeyCheck(_ path: String, repository: String? = nil) -> (reason: String?, keySearchIncomplete: Bool) {
+        let search = keyFiles(in: path, skipping: keylessDirectories.union(dependencyDirectories), maxFiles: .max,
+                              matching: { isKeyFile($0) || isEnvFile($0) })
+        guard !search.files.isEmpty else { return (nil, !search.complete) }
+        let r = Shell.run(GitInspector.gitPath, ["-C", path, "ls-files", "-z", "--"] + search.files.map { ":(literal)" + $0 }, timeout: 20)
+        // git en échec : aucun fichier n'est considéré comme suivi.
+        let tracked = r.status == 0 ? Set(r.stdout.split(separator: "\0").map(String.init)) : []
+        for file in search.files where !tracked.contains(file) {
+            let name = (file as NSString).lastPathComponent
+            guard isEnvFile(name) else { return (keyReason(file), false) }
+            if let repository, let copy = FileManager.default.contents(atPath: repository + "/" + file),
+               let own = FileManager.default.contents(atPath: path + "/" + file), copy == own { continue }
+            return ("Contient " + file + " non suivi par git, absent ou différent dans le dépôt principal : mettez-le à l'abri avant de supprimer", false)
+        }
+        return (nil, !search.complete)
+    }
+
     // MARK: - Worktrees
 
     static func isClaudeWorktree(path: String, branch: String?) -> Bool {
@@ -410,6 +537,8 @@ enum ProjectScanner {
         var protectedReason: String?
         var safety: Safety = .review
         var detail = env.kind.label
+        // Le worktree part définitivement, fichiers ignorés compris : une clé non suivie y serait perdue.
+        let keys = worktreeKeyCheck(env.path, repository: repository)
         if let git = env.git {
             detail += " · " + git.summary
             if git.uncommittedCount > 0 {
@@ -423,6 +552,11 @@ enum ProjectScanner {
             }
         } else {
             protectedReason = "État git illisible"
+        }
+        if protectedReason == nil, let reason = keys.reason { protectedReason = reason }
+        if keys.keySearchIncomplete {
+            safety = .review
+            detail += " · recherche de clés incomplète"
         }
         return CleanupItem(
             id: "worktree|" + env.path, title: "Worktree " + env.name, detail: detail,

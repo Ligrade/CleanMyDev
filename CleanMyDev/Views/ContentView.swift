@@ -64,6 +64,12 @@ struct ContentView: View {
         } message: {
             Text(trashMessage)
         }
+        // Liste des éléments gardés illisible : rien ne se supprime avant que l'utilisateur l'ait lu.
+        .alert("Liste des éléments gardés illisible", isPresented: .constant(model.keptStoreProblem != nil)) {
+            Button("J'ai compris") { model.acknowledgeKeptStoreProblem() }
+        } message: {
+            Text(model.keptStoreProblem ?? "")
+        }
         // Chaque écran porte déjà son titre : pas de doublon dans la barre d'outils.
         .toolbar(removing: .title)
         .sheet(isPresented: $model.showingCart) { CartSheet() }

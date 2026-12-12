@@ -34,7 +34,13 @@ final class AppModel {
     /// Éléments vérifiés et gardés par l'utilisateur : hors des listes, des totaux et du bac.
     private(set) var keptItems: [String: CleanupItem] = [:]
     /// Mémoire des éléments gardés, d'une analyse à l'autre.
-    private(set) var keptEntries: [KeptEntry] = KeepStore.load()
+    private(set) var keptEntries: [KeptEntry] = []
+    /// kept.json existe mais est illisible : rien n'est supprimé tant que l'utilisateur n'a pas pris connaissance.
+    private(set) var keptStoreProblem: String?
+    /// La copie de côté de kept.json illisible a échoué : il n'est plus réécrit pendant cette session.
+    private var keptStoreReadOnly = false
+    /// kept.json était illisible : les éléments gardés sont revenus, donc rien n'est coché d'office de la session.
+    private var preselectionDisabled = false
     var selection: Set<String> = []
     private(set) var families: [ProjectFamily] = []
     private(set) var disk: DiskInfo? = DiskInfo.current()
@@ -86,6 +92,9 @@ final class AppModel {
 
     init() {
         uninstaller.owner = self
+        // Avant de restaurer l'analyse : elle a besoin de savoir ce qui est gardé.
+        (keptEntries, keptStoreProblem, keptStoreReadOnly) = KeepStore.loadChecked()
+        preselectionDisabled = keptStoreProblem != nil
         refreshSystemInfo()
         restoreLastScan()
         // Les apps ouvertes/fermées changent l'état « Fermez … avant de nettoyer ».
@@ -154,9 +163,18 @@ final class AppModel {
 
     private var keptKeys: Set<String> { Set(keptEntries.map(\.key)) }
 
+    /// L'utilisateur a lu l'avertissement sur la liste des éléments gardés : le nettoyage redevient possible.
+    /// La copie de côté existe : on repart d'un fichier propre, sinon l'alerte et la copie reviendraient à chaque lancement.
+    func acknowledgeKeptStoreProblem() {
+        keptStoreProblem = nil
+        // Ce qui a pu être coché d'office avant l'avertissement est décoché : l'utilisateur choisit lui-même.
+        selection = []
+        if !keptStoreReadOnly { KeepStore.save(keptEntries) }
+    }
+
     /// L'utilisateur a vérifié l'élément et le garde : il disparaît, à cette analyse et aux suivantes.
     func keep(_ item: CleanupItem) {
-        guard !isCleaning else { return }
+        guard !isCleaning, keptStoreProblem == nil, !keptStoreReadOnly else { return }
         keptEntries = KeepStore.adding(item, to: keptEntries)
         KeepStore.save(keptEntries)
         withAnimation {
@@ -170,7 +188,7 @@ final class AppModel {
 
     /// L'élément revient dans les listes (s'il figure dans l'analyse affichée).
     func unkeep(key: String) {
-        guard !isCleaning else { return }
+        guard !isCleaning, keptStoreProblem == nil, !keptStoreReadOnly else { return }
         keptEntries = KeepStore.removing(key: key, from: keptEntries)
         KeepStore.save(keptEntries)
         withAnimation {
@@ -186,7 +204,7 @@ final class AppModel {
     func unkeep(_ item: CleanupItem) { unkeep(key: KeepStore.key(for: item)) }
 
     func unkeepAll() {
-        guard !isCleaning else { return }
+        guard !isCleaning, keptStoreProblem == nil, !keptStoreReadOnly else { return }
         keptEntries = []
         KeepStore.save(keptEntries)
         withAnimation {
@@ -407,7 +425,9 @@ final class AppModel {
     private func apply(_ batch: ScanBatch) {
         let kept = keptKeys
         let ignored = AppSettings.ignoredFolders
-        for item in batch.items {
+        for scanned in batch.items {
+            // Identité de chaque chemin relevée maintenant : un chemin remplacé d'ici la suppression sera refusé.
+            let item = scanned.stampingIdentities()
             // Dossier ignoré dans les Réglages : l'analyse fait comme s'il n'existait pas.
             if AppSettings.isIgnored(item.allPaths, in: ignored) { continue }
             // Un élément gardé par l'utilisateur reste à l'écart : ni listé, ni compté, ni coché.
@@ -417,7 +437,7 @@ final class AppModel {
             }
             // En cas de doublon de chemin entre scanners, la première trouvaille l'emporte.
             if items[item.id] == nil { items[item.id] = item }
-            if item.isPreselected && Preferences.shared.preselectsSafe { selection.insert(item.id) }
+            if item.isPreselected && Preferences.shared.preselectsSafe && !preselectionDisabled { selection.insert(item.id) }
         }
         if let families = batch.families {
             self.families = families.compactMap { family in
@@ -448,7 +468,7 @@ final class AppModel {
         let present = split.shown
         items = Dictionary(present.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         keptItems = Dictionary(split.kept.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        selection = Preferences.shared.preselectsSafe ? Set(present.filter(\.isPreselected).map(\.id)) : []
+        selection = Preferences.shared.preselectsSafe && !preselectionDisabled ? Set(present.filter(\.isPreselected).map(\.id)) : []
         families = snapshot.families
         scannedVolumeKeys = Set(snapshot.volumeKeys)
         pruneFamilies(removedRoots: snapshot.families.flatMap(\.environments).map(\.path).filter { !Paths.lexists($0) })
@@ -540,14 +560,14 @@ final class AppModel {
     }
 
     func openCart() {
-        guard !cart.isEmpty, !isCleaning else { return }
+        guard !cart.isEmpty, !isCleaning, keptStoreProblem == nil else { return }
         showingCart = true
     }
 
     /// Nettoie tout le panier : les apps d'abord (chacune avant ses restes), puis le reste.
     func cleanCart() {
         let plan = cart
-        guard !plan.isEmpty, !isCleaning else { return }
+        guard !plan.isEmpty, !isCleaning, keptStoreProblem == nil else { return }
         showingCart = false
         isCleaning = true
         let report: @Sendable (String) -> Void = { [weak self] text in
@@ -576,7 +596,7 @@ final class AppModel {
 
     /// Désinstalle tout de suite l'app affichée et ce qui est coché, sans passer par le bac ni la Corbeille.
     func uninstallNow(_ job: UninstallJob) {
-        guard job.itemCount > 0, !isCleaning else { return }
+        guard job.itemCount > 0, !isCleaning, keptStoreProblem == nil else { return }
         isCleaning = true
         progressText = "Suppression de \(job.app.name)…"
         Task.detached(priority: .userInitiated) { [weak self] in
@@ -719,7 +739,7 @@ final class AppModel {
     /// sont gérés comme avec « Vider la Corbeille » du Finder. Seule l'autorisation
     /// d'Automatisation (piloter le Finder) est demandée, une fois.
     func emptyTrash() {
-        guard !isEmptyingTrash, !isCleaning else { return }
+        guard !isEmptyingTrash, !isCleaning, keptStoreProblem == nil else { return }
         // Garde-fou : jamais pendant les tests, les fixtures ou le mode captures.
         guard !Paths.isOverridden, ScanReport.outputDirectory == nil else { return }
         isEmptyingTrash = true

@@ -2,7 +2,8 @@ import Foundation
 
 /// La dernière analyse, gardée sur le disque pour la retrouver au prochain lancement.
 struct ScanSnapshot: Codable, Sendable {
-    static let currentVersion = 1
+    /// 2 : identité des chemins relevée à l'analyse ; les analyses plus anciennes sont refaites.
+    static let currentVersion = 2
     var version = ScanSnapshot.currentVersion
     var date: Date
     var items: [CleanupItem]

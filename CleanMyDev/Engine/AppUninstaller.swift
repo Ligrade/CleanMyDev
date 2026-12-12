@@ -14,6 +14,8 @@ struct InstalledApp: Identifiable, Sendable, Hashable {
     var isAppStore: Bool
     var size: Int64?
     var lastUsed: Date?
+    /// Identité du dossier de l'app relevée à la lecture de la liste, revérifiée à la désinstallation.
+    var identity: FileIdentity? = nil
 
     var id: String { path }
     var allBundleIDs: [String] { [bundleID] + embeddedBundleIDs }
@@ -72,7 +74,7 @@ enum AppUninstaller {
                             executable: info["CFBundleExecutable"] as? String,
                             teamID: teamIdentifier(of: path), embeddedBundleIDs: embedded.sorted(),
                             isAppStore: Paths.lexists(path + "/Contents/_MASReceipt/receipt"),
-                            size: nil, lastUsed: lastUsed)
+                            size: nil, lastUsed: lastUsed, identity: FileIdentity.of(path))
     }
 
     /// Garde-fou propre aux apps : une vraie .app du disque interne, hors système, ni Apple, ni CleanMyDev.
@@ -187,10 +189,93 @@ enum AppUninstaller {
         return Set(candidates.compactMap { $0?.lowercased() }.filter { $0.count >= 3 && !genericNames.contains($0) })
     }
 
+    /// Dossiers de compilation : une app qui s'y trouve est une copie de travail, pas une installation.
+    static let buildFolderNames: Set<String> = ["build", "Build", "build.noindex", ".build", "DerivedData", "Products",
+                                                "Intermediates.noindex", "dist", "out", "target"]
+
+    /// `candidate` (même identifiant que l'app) est-il une autre installation de l'app ? Fonction pure.
+    /// Écarte : une app embarquée dans un autre bundle (ex. helper d'Amphetamine dans son propre bundle),
+    /// une app rangée dans ~/Library (ex. Discord et Voicemod dans Application Support/…/app-*/),
+    /// une app sur image disque montée ou en lecture seule, une app « transloquée » par Gatekeeper,
+    /// une app dans un dossier de compilation (build.noindex, DerivedData…) et une app à la Corbeille.
+    static func isOtherInstall(_ candidate: String, of appPath: String, home: String, readOnlyVolumes: [String] = []) -> Bool {
+        let path = (candidate as NSString).standardizingPath
+        let own = (appPath as NSString).standardizingPath
+        if path == own || path.hasPrefix(own + "/") { return false }
+        if path.hasPrefix(home + "/Library/") { return false }
+        if path.contains("/AppTranslocation/") || path.contains("/.Trash/") || path.contains("/.Trashes/") { return false }
+        if readOnlyVolumes.contains(where: { path.hasPrefix($0 + "/") }) { return false }
+        let parents = (path as NSString).deletingLastPathComponent.split(separator: "/").map(String.init)
+        if parents.contains(where: { $0.hasSuffix(".app") }) { return false }
+        if parents.contains(where: buildFolderNames.contains) { return false }
+        return true
+    }
+
+    /// Volumes montés en lecture seule sous /Volumes (images disque .dmg, en pratique).
+    static func readOnlyVolumes() -> [String] {
+        let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: [.volumeIsReadOnlyKey], options: []) ?? []
+        return urls.compactMap { url in
+            guard url.path.hasPrefix("/Volumes/"),
+                  (try? url.resourceValues(forKeys: [.volumeIsReadOnlyKey]))?.volumeIsReadOnly == true else { return nil }
+            return url.path
+        }
+    }
+
+    /// Autres copies installées de la même app (même identifiant, autre chemin) : elles partagent ses données.
+    /// `installed` évite de relire toutes les apps quand l'appelant a déjà la liste.
+    static func otherCopies(of app: InstalledApp, installed: [InstalledApp]? = nil, home: String = Paths.home) -> [String] {
+        let id = app.bundleID.lowercased()
+        let own = Paths.canonical(app.path)
+        // Même dossier vu par un autre chemin (firmlink /System/Volumes/Data…) : même fichier, ce n'est pas une copie.
+        var ownStat = stat()
+        let hasOwnStat = lstat(app.path, &ownStat) == 0
+        func isSelf(_ path: String) -> Bool {
+            if Paths.canonical(path) == own { return true }
+            var st = stat()
+            return hasOwnStat && lstat(path, &st) == 0 && st.st_dev == ownStat.st_dev && st.st_ino == ownStat.st_ino
+        }
+        var candidates: [String]
+        if let installed {
+            candidates = installed.filter { $0.bundleID.lowercased() == id }.map(\.path)
+        } else {
+            // Lecture légère de l'Info.plist seulement, y compris des apps que listApps écarte.
+            candidates = []
+            let fm = FileManager.default
+            func visit(_ dir: String, depth: Int) {
+                for child in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] where !child.hasPrefix(".") {
+                    let full = dir + "/" + child
+                    if Paths.isSymlink(full) || !Paths.isDirectory(full) { continue }
+                    if child.hasSuffix(".app") {
+                        let info = NSDictionary(contentsOfFile: full + "/Contents/Info.plist")
+                        if (info?["CFBundleIdentifier"] as? String)?.lowercased() == id { candidates.append(full) }
+                    } else if depth < 1 {
+                        visit(full, depth: depth + 1)
+                    }
+                }
+            }
+            for root in appRoots(home: home) { visit(root, depth: 0) }
+        }
+        // Copies hors des dossiers d'apps connues de macOS (ex. ~/Downloads).
+        if !Paths.isOverridden {
+            candidates += NSWorkspace.shared.urlsForApplications(withBundleIdentifier: app.bundleID).map(\.path)
+        }
+        let readOnly = readOnlyVolumes()
+        var copies: [String] = []
+        for path in candidates where Paths.isDirectory(path) && !isSelf(path)
+            && isOtherInstall(path, of: app.path, home: home, readOnlyVolumes: readOnly) {
+            let canonical = Paths.canonical(path)
+            if !copies.contains(where: { Paths.canonical($0) == canonical }) { copies.append(path) }
+        }
+        return copies
+    }
+
     /// Cherche tout ce que l'app a laissé sur le disque interne.
-    static func leftovers(for app: InstalledApp, home: String = Paths.home) -> [CleanupItem] {
+    static func leftovers(for app: InstalledApp, installed: [InstalledApp]? = nil, home: String = Paths.home) -> [CleanupItem] {
         let fm = FileManager.default
         let guardrail = PathGuard(home: home)
+        // Une autre copie de l'app est installée : ses données sont aussi les siennes, seule cette copie peut partir.
+        let copies = otherCopies(of: app, installed: installed, home: home)
+        let sharedReason = copies.first.map { "Données partagées avec une autre copie de l'app (" + Paths.abbreviate($0, home: home) + ")" }
         var items: [CleanupItem] = []
         var seen = Set<String>()
         for location in locations(home: home) {
@@ -215,13 +300,15 @@ enum AppUninstaller {
                     safety = .review
                 } else if case let .refused(reason) = guardrail.check(full) {
                     protectedReason = reason
+                } else if let sharedReason {
+                    protectedReason = sharedReason
                 }
                 items.append(CleanupItem(
                     id: "leftover|" + full, title: child,
                     detail: detail + (location.system ? " · nécessite un mot de passe administrateur" : ""),
                     path: full, size: size, safety: safety, category: .orphans, group: location.label,
                     method: method, ruleID: "uninstall-leftover", lastModified: Paths.modificationDate(full),
-                    protectedReason: protectedReason, owningBundleIDs: app.allBundleIDs, regenerable: false))
+                    protectedReason: protectedReason, owningBundleIDs: app.allBundleIDs, regenerable: false).stampingIdentities())
             }
         }
         return items.sorted { $0.size > $1.size }
@@ -229,10 +316,13 @@ enum AppUninstaller {
 
     /// L'élément « application » lui-même.
     static func bundleItem(for app: InstalledApp) -> CleanupItem {
-        CleanupItem(id: "app|" + app.path, title: app.name, detail: "Application", path: app.path,
+        var item = CleanupItem(id: "app|" + app.path, title: app.name, detail: "Application", path: app.path,
                     size: app.size ?? SizeCalculator.size(of: app.path).bytes, safety: .safe, category: .orphans,
                     group: "Application", method: .trash, ruleID: "uninstall-app",
                     lastModified: Paths.modificationDate(app.path), owningBundleIDs: app.allBundleIDs, regenerable: false)
+        // Identité relevée quand l'app a été listée, pas maintenant : une app remplacée depuis est refusée.
+        if let identity = app.identity { item.identities = [app.path: identity] }
+        return item
     }
 
     /// Désinstalle tout de suite, sans Corbeille : l'app d'abord (si elle refuse de partir, rien d'autre
@@ -241,15 +331,26 @@ enum AppUninstaller {
     static func uninstall(_ app: InstalledApp, leftovers: [CleanupItem], removeApp: Bool = true, home: String = Paths.home,
                           runningBundleIDs: [String] = RunningApps.bundleIDs(),
                           trash: Cleaner.Trasher = Cleaner.permanentDelete,
-                          adminRemove: @Sendable (String) -> String? = Cleaner.removeAsAdmin) -> CleanupOutcome {
+                          adminRemove: @Sendable (String, FileIdentity?) -> String? = { Cleaner.removeAsAdmin($0, expected: $1) },
+                          installed: [InstalledApp]? = nil) -> CleanupOutcome {
         var outcome = CleanupOutcome()
+        // Revérifié maintenant : une autre copie a pu être installée depuis la recherche des restes.
+        // Ses données sont partagées, donc seuls les restes partent avec la dernière copie.
+        let copies = otherCopies(of: app, installed: installed, home: home)
+        var leftovers = leftovers
+        if let copy = copies.first {
+            let reason = "Données partagées avec une autre copie de l'app (" + Paths.abbreviate(copy, home: home) + ")"
+            leftovers = leftovers.map { var l = $0; l.protectedReason = l.protectedReason ?? reason; return l }
+        }
         if removeApp {
             let item = bundleItem(for: app)
             var appOutcome = Cleaner.clean([item], home: home, runningBundleIDs: runningBundleIDs,
                                            trash: trash, allowedAppBundles: [app.path])
             // Refus du système de fichiers (dossier de root) : on retente en administrateur.
-            if let failure = appOutcome.failures.first, failure.reason.contains("Permission"), Paths.lexists(app.path) {
-                if let reason = adminRemove(app.path) {
+            // Décidé d'après l'erreur du système, pas d'après le texte du motif (le nom de l'app peut contenir « Permission »).
+            // L'identité relevée à la lecture de la liste est revérifiée après la saisie du mot de passe.
+            if appOutcome.permissionDeniedIDs.contains(item.id), Paths.lexists(app.path) {
+                if let reason = adminRemove(app.path, item.identities?[app.path]) {
                     appOutcome.failures = [(item, reason)]
                     appOutcome.entries = [Cleaner.entry(for: item, succeeded: false, message: reason)]
                 } else {

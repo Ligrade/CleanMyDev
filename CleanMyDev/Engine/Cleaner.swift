@@ -32,14 +32,30 @@ enum Cleaner {
 
     /// Supprime avec le mot de passe administrateur (fenêtre de macOS). Renvoie un motif d'échec, ou nil.
     /// Le chemin est passé en argument, jamais collé dans le script : pas d'injection possible.
-    static func removeAsAdmin(_ path: String) -> String? {
-        let r = Shell.run("/usr/bin/osascript", [
-            "-e", "on run argv",
-            "-e", "do shell script \"/bin/rm -rf \" & quoted form of (item 1 of argv) with administrator privileges",
-            "-e", "end run", path,
-        ], timeout: 300)
-        if r.succeeded && !Paths.lexists(path) { return nil }
+    /// Avec `expected` (dossier ou lien), l'inode est revérifié par root après la saisie du mot de passe.
+    /// Script de `removeAsAdmin`, ligne par ligne (vérifié par `osacompile` dans les tests, sans l'exécuter).
+    static let adminScript = [
+        "on run argv",
+        "set p to quoted form of (item 1 of argv)",
+        "set i to item 2 of argv",
+        "if i is \"\" then",
+        "do shell script \"/bin/rm -rf \" & p with administrator privileges",
+        "else",
+        #"do shell script "[ \"$(/usr/bin/stat -f %i " & p & ")\" = " & quoted form of i & " ] && /bin/rm -rf " & p with administrator privileges"#,
+        "end if",
+        "end run",
+    ]
+
+    static func removeAsAdmin(_ path: String, expected: FileIdentity? = nil) -> String? {
+        let inode = expected.flatMap { $0.type == UInt16(S_IFREG) ? nil : String($0.inode) } ?? ""
+        let r = Shell.run("/usr/bin/osascript", adminScript.flatMap { ["-e", $0] } + [path, inode], timeout: 300)
+        // Le chemin a disparu : c'est le résultat voulu, quel que soit le code de retour.
+        if !Paths.lexists(path) { return nil }
+        if r.timedOut { return "Délai dépassé : la suppression avec le mot de passe administrateur n'a pas abouti en 5 minutes." }
         if r.stderr.contains("-128") { return "Suppression annulée." }
+        if let expected, let current = FileIdentity.of(path), !expected.isSameItem(as: current) {
+            return changedMessage(path)
+        }
         if r.stderr.localizedCaseInsensitiveContains("not permitted") || Paths.lexists(path) {
             return "macOS bloque la suppression : autorisez CleanMyDev dans Réglages Système › Confidentialité et sécurité › Gestion des apps."
         }
@@ -69,6 +85,11 @@ enum Cleaner {
                 outcome.entries.append(entry(for: item, succeeded: false, message: reason))
             }
             if let reason = item.protectedReason { fail("Protégé : " + reason); continue }
+            // Le chemin a été remplacé depuis l'analyse (autre dossier au même endroit) : on n'y touche pas.
+            if let changed = changedSinceScan(item) {
+                fail(changedMessage(changed))
+                continue
+            }
             let blocking = item.owningBundleIDs.filter { owner in
                 let o = owner.lowercased()
                 return running.contains { $0 == o || o.hasPrefix($0 + ".") }
@@ -92,6 +113,12 @@ enum Cleaner {
                     fail("Refusé : " + refused)
                     continue
                 }
+                // Artefact de projet : fichiers suivis par git et clés revérifiés juste avant (ils ont pu apparaître).
+                if item.ruleID.hasPrefix("artifact-"), let path = item.path, Paths.lexists(path),
+                   let reason = ProjectScanner.artifactCheck(path).reason {
+                    fail("Protégé : " + reason)
+                    continue
+                }
                 var errors: [String] = []
                 var entries: [HistoryEntry] = []
                 for path in paths {
@@ -109,6 +136,7 @@ enum Cleaner {
                         }
                         entries.append(e)
                     } catch {
+                        if isPermissionError(error) { outcome.permissionDeniedIDs.insert(item.id) }
                         errors.append((path as NSString).lastPathComponent + " : " + describe(error))
                     }
                 }
@@ -130,6 +158,11 @@ enum Cleaner {
                 // Revérification juste avant : aucune modification non commitée.
                 if let status = GitInspector.status(of: path), status.uncommittedCount > 0 {
                     fail("Le worktree contient des modifications non commitées.")
+                    continue
+                }
+                // git efface définitivement les fichiers ignorés du worktree : une clé ou un .env non suivi serait perdu.
+                if let reason = ProjectScanner.worktreeKeyCheck(path, repository: repository).reason {
+                    fail("Protégé : " + reason)
                     continue
                 }
                 // Sans --force : git refuse lui-même un worktree modifié ou verrouillé.
@@ -158,16 +191,40 @@ enum Cleaner {
         return outcome
     }
 
+    /// Premier chemin encore présent qui n'est plus l'élément relevé à l'analyse (voir `FileIdentity.isSameItem`).
+    /// Sans identité enregistrée (ancienne analyse), pas de vérification ; un chemin disparu est géré plus loin.
+    static func changedSinceScan(_ item: CleanupItem) -> String? {
+        guard let identities = item.identities else { return nil }
+        return item.allPaths.first { path in
+            guard let expected = identities[path], let current = FileIdentity.of(path) else { return false }
+            return !expected.isSameItem(as: current)
+        }
+    }
+
     static func entry(for item: CleanupItem, succeeded: Bool, message: String?) -> HistoryEntry {
         HistoryEntry(id: UUID(), date: Date(), title: item.title, originalPath: item.path, trashedPath: nil,
                      size: item.size, method: item.method.label, succeeded: succeeded, message: message)
     }
 
-    static func describe(_ error: Error) -> String {
+    static func changedMessage(_ path: String) -> String {
+        "« \((path as NSString).lastPathComponent) » a changé depuis l'analyse, relancez l'analyse."
+    }
+
+    /// Refus du système de fichiers (droits), d'après l'erreur elle-même et non son texte.
+    static func isPermissionError(_ error: Error) -> Bool {
         let ns = error as NSError
         if ns.domain == NSCocoaErrorDomain && (ns.code == NSFileWriteNoPermissionError || ns.code == NSFileReadNoPermissionError) {
+            return true
+        }
+        let posix = (ns.userInfo[NSUnderlyingErrorKey] as? NSError) ?? ns
+        return posix.domain == NSPOSIXErrorDomain && (posix.code == Int(EACCES) || posix.code == Int(EPERM))
+    }
+
+    static func describe(_ error: Error) -> String {
+        if isPermissionError(error) {
             return "Permission refusée (accordez l'Accès complet au disque)."
         }
+        let ns = error as NSError
         return ns.localizedDescription
     }
 

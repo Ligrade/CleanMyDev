@@ -23,11 +23,37 @@ enum KeepStore {
         return paths.isEmpty ? item.id : paths.sorted().joined(separator: "\n")
     }
 
-    static func load(from url: URL = fileURL) -> [KeptEntry] {
-        guard let data = try? Data(contentsOf: url) else { return [] }
+    /// Lit la liste. Un fichier présent et illisible n'est pas pris pour une liste vide :
+    /// il est copié de côté (jamais écrasé par le prochain enregistrement) et le problème est signalé.
+    /// `backupFailed` : la copie de côté a échoué, l'original ne doit plus être réécrit pendant cette session.
+    static func loadChecked(from url: URL = fileURL, now: Date = Date())
+        -> (entries: [KeptEntry], problem: String?, backupFailed: Bool) {
+        guard Paths.lexists(url.path) else { return ([], nil, false) }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([KeptEntry].self, from: data)) ?? []
+        if let data = try? Data(contentsOf: url), let entries = try? decoder.decode([KeptEntry].self, from: data) {
+            return (entries, nil, false)
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let dir = url.deletingLastPathComponent()
+        let base = url.deletingPathExtension().lastPathComponent + "-illisible-" + formatter.string(from: now)
+        var backup = dir.appendingPathComponent(base + ".json")
+        var n = 2
+        while Paths.lexists(backup.path) {
+            backup = dir.appendingPathComponent(base + "-\(n).json")
+            n += 1
+        }
+        let intro = "La liste des éléments gardés (\(url.lastPathComponent)) est illisible : ils réapparaissent dans les listes."
+        do {
+            try FileManager.default.copyItem(at: url, to: backup)
+            return ([], intro + " Une copie est conservée dans " + Paths.abbreviate(backup.path, home: NSHomeDirectory())
+                    + ". Vérifiez le bac avant de nettoyer. Une liste vide repart après confirmation.", false)
+        } catch {
+            return ([], intro + " Sa copie de côté a échoué : le fichier est laissé tel quel, sauvegardez " + url.path
+                    + " vous-même. Garder un élément est impossible jusqu'au prochain lancement.", true)
+        }
     }
 
     static func save(_ entries: [KeptEntry], to url: URL = fileURL) {

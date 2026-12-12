@@ -6,6 +6,8 @@ enum Shell {
         var status: Int32
         var stdout: String
         var stderr: String
+        /// Coupé faute d'avoir fini dans le délai.
+        var timedOut = false
         var succeeded: Bool { status == 0 }
     }
 
@@ -44,7 +46,8 @@ enum Shell {
         while process.isRunning && Date() < deadline {
             usleep(10_000)
         }
-        if process.isRunning {
+        let timedOut = process.isRunning
+        if timedOut {
             process.terminate()
             process.waitUntilExit()
         }
@@ -55,7 +58,8 @@ enum Shell {
         return Output(
             status: process.terminationStatus,
             stdout: String(decoding: outBox.take(), as: UTF8.self),
-            stderr: String(decoding: errBox.take(), as: UTF8.self)
+            stderr: String(decoding: errBox.take(), as: UTF8.self),
+            timedOut: timedOut
         )
     }
 

@@ -88,8 +88,23 @@ struct CartSheet: View {
     /// Résultat du dernier « Vérifier » : nil tant qu'on n'a rien vérifié ou que l'info est périmée.
     @State private var checkResult: CheckResult?
     @State private var isChecking = false
+    /// Fichiers de configuration qui citent encore un paquet Homebrew coché (fichier et ligne seulement).
+    @State private var references: [ConfigReference] = []
 
     private enum CheckResult { case stillOpen, allClosed }
+
+    /// Paquets Homebrew du bac : (nom, cask ?).
+    private func brewPackages(_ cart: CartPlanner.Plan) -> [String] {
+        cart.items.compactMap { item in
+            switch item.ruleID {
+            case "brew-formula": ["formula|" + item.title]
+            case "brew-cask": ["cask|" + item.title]
+            // Formules retirées par autoremove : leurs dossiers du Cellar portent leur nom.
+            case "brew-autoremove": item.allPaths.map { "formula|" + ($0 as NSString).lastPathComponent }
+            default: nil
+            }
+        }.flatMap { $0 }.sorted()
+    }
 
     var body: some View {
         let cart = model.cart
@@ -132,6 +147,15 @@ struct CartSheet: View {
                                       size: section.items.reduce(0) { $0 + $1.size }) {
                             model.removeFromCart(section.items.map(\.id))
                         }
+                    }
+                }
+                // Signalé seulement : rien n'est modifié dans ces fichiers.
+                if !references.isEmpty {
+                    Section {
+                        ForEach(references.prefix(ReferenceFinder.displayLimit)) { ConfigReferenceRow(reference: $0) }
+                        MoreReferencesRow(total: references.count)
+                    } header: {
+                        Text("Paquets encore cités dans").font(.headline)
                     }
                 }
             }
@@ -196,6 +220,19 @@ struct CartSheet: View {
         .frame(width: 600, height: 640)
         .background(.background)
         .onChange(of: cart.isEmpty) { _, empty in if empty { dismiss() } }
+        .task(id: brewPackages(cart)) {
+            let packages = brewPackages(cart)
+            let found = await Task.detached(priority: .userInitiated) {
+                let terms = packages.flatMap { key in
+                    let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
+                    return ReferenceFinder.terms(forPackage: parts[1], isCask: parts[0] == "cask")
+                }
+                return terms.isEmpty ? [] : ReferenceFinder.find(terms, in: ReferenceFinder.configFiles())
+            }.value
+            // Le bac a changé pendant la recherche : ce résultat est périmé, la tâche suivante le remplacera.
+            guard !Task.isCancelled, packages == brewPackages(model.cart) else { return }
+            references = found
+        }
         // L'app se ferme pendant que le bac est ouvert : on le dit, sans attendre un clic.
         .onChange(of: blockers.isEmpty) { wasEmpty, isEmpty in
             if !wasEmpty, isEmpty { withAnimation { checkResult = .allClosed } }

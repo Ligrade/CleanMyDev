@@ -54,7 +54,7 @@ enum ScanReport {
             let apps = AppUninstaller.listApps()
             lines.append("  \(apps.count) apps désinstallables")
             for app in apps {
-                let found = AppUninstaller.leftovers(for: app)
+                let found = AppUninstaller.leftovers(for: app, installed: apps)
                 let total = found.reduce(0) { $0 + $1.size }
                 lines.append("  \(app.name) [\(app.bundleID)] team=\(app.teamID ?? "-") · \(found.count) restes · \(total.formattedBytes)")
                 for item in found.prefix(8) {

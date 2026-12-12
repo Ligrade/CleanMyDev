@@ -326,10 +326,14 @@ enum RuleCatalog {
                         category: .systemJunk, group: "Sauvegardes d'appareils", safety: .dangerous,
                         paths: ["~/Library/Application Support/MobileSync/Backup"], expansion: .children, regenerable: false),
             CleanupRule(id: "old-installers", title: "Installeur téléchargé",
-                        explanation: "Image disque ou paquet d'installation de plus de 14 jours.",
+                        explanation: "Image disque, paquet ou ZIP d'installation de plus de 14 jours.",
                         category: .systemJunk, group: "Installeurs téléchargés", safety: .review,
-                        paths: ["~/Downloads/*.dmg", "~/Downloads/*.pkg", "~/Downloads/*.xip", "~/Downloads/*.iso"],
-                        regenerable: false, olderThanDays: 14),
+                        paths: ["~/Downloads", "~/Desktop"].flatMap { dir in
+                            ["dmg", "pkg", "mpkg", "xip", "iso", "zip"].map { dir + "/*." + $0 }
+                        },
+                        regenerable: false, olderThanDays: 14,
+                        // Un ZIP n'est retenu que s'il ne contient qu'une app, un paquet ou une image disque.
+                        accepts: { !$0.lowercased().hasSuffix(".zip") || InstallerArchive.isInstallerZip($0) }),
             // Génériques en dernier : un chemin déjà pris par une règle précise est ignoré ici.
             CleanupRule(id: "user-caches", title: "Cache d'app",
                         explanation: "Cache d'application, recréé au besoin.",

@@ -511,7 +511,7 @@ final class KeepStoreTests: XCTestCase {
     func testAddRemoveAndPersist() throws {
         let fixture = try Fixture()
         let url = URL(fileURLWithPath: fixture.root + "/kept.json")
-        XCTAssertTrue(KeepStore.load(from: url).isEmpty)
+        XCTAssertTrue(KeepStore.loadChecked(from: url).entries.isEmpty)
         let film = item("film", path: "/Users/x/Movies/film.mov")
         var entries = KeepStore.adding(film, to: [])
         entries = KeepStore.adding(film, to: entries)
@@ -519,13 +519,13 @@ final class KeepStoreTests: XCTestCase {
         entries = KeepStore.adding(item("rt", path: nil), to: entries)
         KeepStore.save(entries, to: url)
 
-        let loaded = KeepStore.load(from: url)
+        let loaded = KeepStore.loadChecked(from: url).entries
         XCTAssertEqual(loaded.map(\.key), ["rt", "/Users/x/Movies/film.mov"])
         XCTAssertEqual(loaded.last?.title, "Titre film")
 
         let removed = KeepStore.removing(key: "/Users/x/Movies/film.mov", from: loaded)
         KeepStore.save(removed, to: url)
-        XCTAssertEqual(KeepStore.load(from: url).map(\.key), ["rt"])
+        XCTAssertEqual(KeepStore.loadChecked(from: url).entries.map(\.key), ["rt"])
     }
 
     func testPartitionHidesKeptItemsAtNextScan() {
@@ -711,5 +711,459 @@ final class BuildNoindexTests: XCTestCase {
         let partial = items.first { $0.title.hasPrefix("Partiel") }
         XCTAssertEqual(partial?.allPaths, [root + "/Artiste/Partiel/02 D.m4a"])
         XCTAssertTrue(items.allSatisfy { $0.safety == .review && !$0.isPreselected })
+    }
+}
+
+final class SafetyChecksTests: XCTestCase {
+    /// Dépôt git avec package.json et un node_modules de 2 Mo, ignoré par git.
+    private func makeNodeRepo(_ f: Fixture, _ rel: String) throws -> String {
+        f.write(rel + "/package.json")
+        f.write(rel + "/package-lock.json")
+        try "node_modules/\n".write(toFile: f.home + "/" + rel + "/.gitignore", atomically: true, encoding: .utf8)
+        f.git(["init", "-q"], in: rel)
+        f.git(["add", "."], in: rel)
+        f.git(["commit", "-qm", "init"], in: rel)
+        f.write(rel + "/node_modules/lib/big.bin", bytes: 2_000_000)
+        f.write(rel + "/node_modules/lib/index.js")
+        return f.home + "/" + rel
+    }
+
+    func testShellReadsLargeOutputWithoutBlocking() throws {
+        let f = try Fixture()
+        f.write("gros.txt", bytes: 5_000_000)
+        let r = Shell.run("/bin/cat", [f.home + "/gros.txt"], timeout: 20)
+        XCTAssertEqual(r.status, 0)
+        XCTAssertEqual(r.stdout.utf8.count, 5_000_000)
+    }
+
+    func testArtifactWithTrackedFilesIsProtected() throws {
+        let f = try Fixture()
+        let clean = try makeNodeRepo(f, "Documents/propre")
+        let item = try XCTUnwrap(ProjectScanner.analyse(projectAt: clean, home: f.home)?.items.first { $0.title == "node_modules" })
+        XCTAssertNil(item.protectedReason)
+
+        // Un fichier ajouté de force dans le dossier ignoré : git le suit.
+        let forced = try makeNodeRepo(f, "Documents/force")
+        f.git(["add", "-f", "node_modules/lib/index.js"], in: "Documents/force")
+        f.git(["commit", "-qm", "vendored"], in: "Documents/force")
+        let tracked = try XCTUnwrap(ProjectScanner.analyse(projectAt: forced, home: f.home)?.items.first { $0.title == "node_modules" })
+        XCTAssertTrue(tracked.protectedReason?.contains("suivi par git") ?? false, tracked.protectedReason ?? "nil")
+        XCTAssertFalse(tracked.isSelectable)
+    }
+
+    func testGitFailureInRepositoryProtects() throws {
+        XCTAssertNotNil(ProjectScanner.trackedFilesReason(name: "node_modules", parent: "/nonexistent/x", inRepository: true))
+        XCTAssertNil(ProjectScanner.trackedFilesReason(name: "node_modules", parent: "/nonexistent/x", inRepository: false))
+        // Dépôt abîmé : git ne sait plus répondre, l'artefact reste protégé.
+        let f = try Fixture()
+        let path = try makeNodeRepo(f, "Documents/abime")
+        try "n'importe quoi\n".write(toFile: path + "/.git/HEAD", atomically: true, encoding: .utf8)
+        let item = try XCTUnwrap(ProjectScanner.analyse(projectAt: path, home: f.home)?.items.first { $0.title == "node_modules" })
+        XCTAssertEqual(item.protectedReason, "Impossible de vérifier les fichiers suivis par git")
+    }
+
+    func testDeploymentKeysProtectBuildOutputsOnly() throws {
+        let f = try Fixture()
+        // Programme Solana : la clé du programme déployé vit dans target/deploy.
+        f.write("Documents/prog/Cargo.toml")
+        f.write("Documents/prog/target/CACHEDIR.TAG")
+        f.write("Documents/prog/target/debug/deps/big.rlib", bytes: 2_000_000)
+        f.write("Documents/prog/target/deploy/prog-keypair.json", bytes: 64)
+        let target = try XCTUnwrap(ProjectScanner.analyse(projectAt: f.home + "/Documents/prog", home: f.home)?.items.first { $0.title == "target" })
+        XCTAssertTrue(target.protectedReason?.contains("deploy/prog-keypair.json") ?? false, target.protectedReason ?? "nil")
+
+        // Sans clé : supprimable.
+        f.write("Documents/sans-cle/Cargo.toml")
+        f.write("Documents/sans-cle/target/CACHEDIR.TAG")
+        f.write("Documents/sans-cle/target/debug/deps/big.rlib", bytes: 2_000_000)
+        let plain = try XCTUnwrap(ProjectScanner.analyse(projectAt: f.home + "/Documents/sans-cle", home: f.home)?.items.first { $0.title == "target" })
+        XCTAssertNil(plain.protectedReason)
+
+        // Les certificats des dépendances (certifi, jeux de tests) ne bloquent rien.
+        f.write("Documents/web/package.json")
+        f.write("Documents/web/node_modules/certifi/cacert.pem", bytes: 2_000_000)
+        f.write("Documents/web/node_modules/x/test/fixtures/client.p12")
+        let modules = try XCTUnwrap(ProjectScanner.analyse(projectAt: f.home + "/Documents/web", home: f.home)?.items.first { $0.title == "node_modules" })
+        XCTAssertNil(modules.protectedReason)
+
+        XCTAssertTrue(ProjectScanner.isKeyFile("release.keystore"))
+        XCTAssertTrue(ProjectScanner.isKeyFile("upload.JKS"))
+        XCTAssertTrue(ProjectScanner.isKeyFile("AuthKey_ABC.p8"))
+        XCTAssertFalse(ProjectScanner.isKeyFile("cacert.pem"))
+        XCTAssertFalse(ProjectScanner.isKeyFile("package.json"))
+        // Recherche bornée : au-delà de la limite, rien n'est signalé.
+        XCTAssertTrue(ProjectScanner.isKeyFile("keypair.json"))
+        XCTAssertFalse(ProjectScanner.isKeyFile("keypair-notes.json"))
+        // Recherche tronquée : elle ne vaut pas « sans clé ».
+        let truncated = ProjectScanner.keyFiles(in: f.home + "/Documents/sans-cle/target", maxEntries: 2)
+        XCTAssertTrue(truncated.files.isEmpty)
+        XCTAssertFalse(truncated.complete)
+        XCTAssertFalse(ProjectScanner.keyFiles(in: f.home + "/Documents/sans-cle/target", maxDepth: 1).complete)
+        XCTAssertTrue(ProjectScanner.keyFiles(in: f.home + "/Documents/sans-cle/target").complete)
+        f.mkdir("Documents/sans-cle/target/verrou")
+        chmod(f.home + "/Documents/sans-cle/target/verrou", 0)
+        defer { chmod(f.home + "/Documents/sans-cle/target/verrou", 0o755) }
+        XCTAssertFalse(ProjectScanner.keyFiles(in: f.home + "/Documents/sans-cle/target").complete, "dossier illisible")
+        XCTAssertEqual(ProjectScanner.artifactCheck(f.home + "/Documents/sans-cle/target").keySearchIncomplete, true)
+
+        // Empreintes de Cargo : « lib-solana-keypair.json » n'est pas une clé.
+        f.write("Documents/rust/Cargo.toml")
+        f.write("Documents/rust/target/CACHEDIR.TAG")
+        f.write("Documents/rust/target/debug/deps/big.rlib", bytes: 2_000_000)
+        f.write("Documents/rust/target/debug/.fingerprint/solana-keypair-1a2b/lib-solana-keypair.json")
+        let rust = try XCTUnwrap(ProjectScanner.analyse(projectAt: f.home + "/Documents/rust", home: f.home)?.items.first { $0.title == "target" })
+        XCTAssertNil(rust.protectedReason)
+    }
+
+    func testCorruptedKeptListIsBackedUpAndReported() throws {
+        let f = try Fixture()
+        let url = URL(fileURLWithPath: f.root + "/kept.json")
+        XCTAssertNil(KeepStore.loadChecked(from: url).problem, "absent : pas de problème")
+
+        let garbage = Data("{ pas du json".utf8)
+        try garbage.write(to: url)
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        let first = KeepStore.loadChecked(from: url, now: date)
+        XCTAssertFalse(first.backupFailed)
+        XCTAssertTrue(first.entries.isEmpty)
+        XCTAssertNotNil(first.problem)
+        let backups = try FileManager.default.contentsOfDirectory(atPath: f.root).filter { $0.hasPrefix("kept-illisible-") }
+        XCTAssertEqual(backups.count, 1)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: f.root + "/" + backups[0])), garbage)
+        XCTAssertEqual(try Data(contentsOf: url), garbage, "l'original reste en place")
+
+        // Deuxième lancement au même instant : la première copie n'est pas écrasée.
+        _ = KeepStore.loadChecked(from: url, now: date)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: f.root).filter { $0.hasPrefix("kept-illisible-") }.count, 2)
+
+        // Fichier vide : illisible aussi.
+        try Data().write(to: url)
+        XCTAssertNotNil(KeepStore.loadChecked(from: url).problem)
+
+        // Fichier valide : lu normalement.
+        KeepStore.save([KeptEntry(key: "/a", title: "A", date: date)], to: url)
+        let ok = KeepStore.loadChecked(from: url)
+        XCTAssertNil(ok.problem)
+        XCTAssertEqual(ok.entries.map(\.key), ["/a"])
+    }
+
+    func testPathReplacedSinceScanIsRefused() throws {
+        let f = try Fixture()
+        f.write("Library/Caches/com.example.a/blob.bin", bytes: 1_000)
+        f.write("Library/Caches/com.example.b/blob.bin", bytes: 1_000)
+        func item(_ name: String) -> CleanupItem {
+            CleanupItem(id: name, title: name, detail: "", path: f.home + "/Library/Caches/" + name, size: 1, safety: .safe,
+                        category: .systemJunk, group: "", method: .trash, ruleID: "t").stampingIdentities()
+        }
+        let replaced = item("com.example.a")
+        let changedContent = item("com.example.b")
+        XCTAssertNotNil(replaced.identities?[replaced.path!])
+
+        // a : remplacé par un autre dossier au même endroit (renommé de côté, pas supprimé, pour ne pas réutiliser l'inode).
+        try FileManager.default.moveItem(atPath: replaced.path!, toPath: f.outside + "/ancien-a")
+        f.write("Library/Caches/com.example.a/autre.bin", bytes: 1_000)
+        // b : son contenu bouge (un cache vit), mais c'est le même dossier.
+        f.write("Library/Caches/com.example.b/nouveau.bin", bytes: 5_000)
+
+        let outcome = Cleaner.clean([replaced, changedContent], home: f.home, runningBundleIDs: [], trash: f.trasher)
+        let failure = try XCTUnwrap(outcome.failures.first { $0.item.id == replaced.id })
+        XCTAssertTrue(failure.reason.contains("a changé depuis l'analyse, relancez"), failure.reason)
+        XCTAssertTrue(f.exists("Library/Caches/com.example.a/autre.bin"))
+        XCTAssertEqual(outcome.succeeded.map(\.id), [changedContent.id])
+        XCTAssertFalse(f.exists("Library/Caches/com.example.b"))
+
+        // Analyse enregistrée avant ce champ : elle se relit, sans vérification d'identité.
+        var old = try JSONSerialization.jsonObject(with: JSONEncoder().encode(replaced)) as! [String: Any]
+        old["identities"] = nil
+        let decoded = try JSONDecoder().decode(CleanupItem.self, from: JSONSerialization.data(withJSONObject: old))
+        XCTAssertNil(decoded.identities)
+        XCTAssertNil(Cleaner.changedSinceScan(decoded))
+    }
+}
+
+final class UninstallerSafetyTests: XCTestCase {
+    private func makeApp(_ f: Fixture, _ relative: String, id: String, exec: String) {
+        f.mkdir(relative + "/Contents/MacOS")
+        f.write(relative + "/Contents/MacOS/" + exec, bytes: 4096)
+        let plist: NSDictionary = ["CFBundleIdentifier": id, "CFBundleExecutable": exec, "CFBundleName": exec,
+                                   "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0"]
+        plist.write(toFile: f.home + "/" + relative + "/Contents/Info.plist", atomically: true)
+    }
+
+    func testDuplicateInstallKeepsSharedData() throws {
+        let f = try Fixture()
+        let id = "com.exemple.Double" + UUID().uuidString.prefix(8)
+        makeApp(f, "Applications/Double.app", id: id, exec: "Double")
+        makeApp(f, "Applications/Anciennes/Double.app", id: id, exec: "Double")
+        f.write("Library/Application Support/Double/db.sqlite", bytes: 2048)
+        f.write("Library/Caches/" + id + "/c", bytes: 2048)
+
+        let apps = AppUninstaller.listApps(home: f.home).filter { $0.path.hasPrefix(f.home) }
+        XCTAssertEqual(apps.count, 2)
+        let app = try XCTUnwrap(apps.first { $0.path == f.home + "/Applications/Double.app" })
+        XCTAssertEqual(AppUninstaller.otherCopies(of: app, home: f.home), [f.home + "/Applications/Anciennes/Double.app"])
+        let leftovers = AppUninstaller.leftovers(for: app, installed: apps, home: f.home)
+        XCTAssertEqual(leftovers.count, 2)
+        XCTAssertTrue(leftovers.allSatisfy { !$0.isSelectable && ($0.protectedReason?.contains("autre copie") ?? false) })
+
+        // Même avec des restes forgés sans protection, la désinstallation ne supprime que cette copie de l'app.
+        let forged = leftovers.map { var l = $0; l.protectedReason = nil; return l }
+        let outcome = AppUninstaller.uninstall(app, leftovers: forged, home: f.home, runningBundleIDs: [], trash: f.trasher)
+        XCTAssertFalse(f.exists("Applications/Double.app"))
+        XCTAssertTrue(f.exists("Applications/Anciennes/Double.app"))
+        XCTAssertTrue(f.exists("Library/Application Support/Double/db.sqlite"))
+        XCTAssertTrue(f.exists("Library/Caches/" + id + "/c"))
+        XCTAssertEqual(outcome.failures.count, 2)
+
+        // Dernière copie : ses restes redeviennent supprimables.
+        let last = try XCTUnwrap(AppUninstaller.listApps(home: f.home).first { $0.path.hasPrefix(f.home) })
+        XCTAssertTrue(AppUninstaller.leftovers(for: last, home: f.home).allSatisfy(\.isSelectable))
+    }
+
+    func testAppReplacedSinceListingIsRefused() throws {
+        let f = try Fixture()
+        makeApp(f, "Applications/Remplacee.app", id: "com.exemple.Remplacee", exec: "Remplacee")
+        let app = try XCTUnwrap(AppUninstaller.listApps(home: f.home).first { $0.path.hasPrefix(f.home) })
+        XCTAssertNotNil(app.identity)
+        // Une autre app arrive au même chemin après la lecture de la liste.
+        try FileManager.default.moveItem(atPath: app.path, toPath: f.outside + "/Remplacee.app")
+        makeApp(f, "Applications/Remplacee.app", id: "com.exemple.Remplacee", exec: "Remplacee")
+        let outcome = AppUninstaller.uninstall(app, leftovers: [], home: f.home, runningBundleIDs: [], trash: f.trasher,
+                                               adminRemove: { _, _ in "ne doit pas être appelé" })
+        XCTAssertTrue(f.exists("Applications/Remplacee.app"))
+        XCTAssertTrue(outcome.failures.first?.reason.contains("a changé depuis l'analyse") ?? false, "\(outcome.failures.map(\.reason))")
+    }
+}
+
+final class SafetyFollowUpTests: XCTestCase {
+    func testWorktreeWithIgnoredKeyIsProtected() async throws {
+        let f = try Fixture()
+        let rel = "Documents/prog"
+        f.write(rel + "/package.json")
+        f.write(rel + "/tests/fixture.p12") // suivi par git : il reste dans le dépôt
+        try "secrets/\n".write(toFile: f.home + "/" + rel + "/.gitignore", atomically: true, encoding: .utf8)
+        f.git(["init", "-q"], in: rel)
+        f.git(["add", "."], in: rel)
+        f.git(["commit", "-qm", "init"], in: rel)
+        f.git(["worktree", "add", "-q", "-b", "claude/a", ".claude/worktrees/a"], in: rel)
+        f.git(["worktree", "add", "-q", "-b", "claude/b", ".claude/worktrees/b"], in: rel)
+        f.write(rel + "/.claude/worktrees/a/secrets/deploy-keypair.json")
+
+        let result = await ProjectScanner.scan(roots: ["~/Documents"], home: f.home)
+        let withKey = try XCTUnwrap(result.items.first { $0.id == "worktree|" + f.home + "/" + rel + "/.claude/worktrees/a" })
+        XCTAssertTrue(withKey.protectedReason?.contains("secrets/deploy-keypair.json") ?? false, withKey.protectedReason ?? "nil")
+        let trackedOnly = try XCTUnwrap(result.items.first { $0.id == "worktree|" + f.home + "/" + rel + "/.claude/worktrees/b" })
+        XCTAssertNil(trackedOnly.protectedReason, "une clé suivie par git n'est pas perdue")
+
+        // La clé apparaît après l'analyse : refus au moment de supprimer.
+        f.write(rel + "/.claude/worktrees/b/secrets/release.keystore")
+        var forged = withKey
+        forged.protectedReason = nil
+        let outcome = Cleaner.clean([forged, trackedOnly], home: f.home, runningBundleIDs: [], trash: f.trasher)
+        XCTAssertEqual(outcome.failures.count, 2, "\(outcome.failures.map(\.reason))")
+        XCTAssertTrue(f.exists(rel + "/.claude/worktrees/a/secrets/deploy-keypair.json"))
+        XCTAssertTrue(f.exists(rel + "/.claude/worktrees/b/secrets/release.keystore"))
+    }
+
+    func testArtifactIsRecheckedAtCleanTime() throws {
+        let f = try Fixture()
+        f.write("Documents/prog/Cargo.toml")
+        f.write("Documents/prog/target/CACHEDIR.TAG")
+        f.write("Documents/prog/target/debug/deps/big.rlib", bytes: 2_000_000)
+        let item = try XCTUnwrap(ProjectScanner.analyse(projectAt: f.home + "/Documents/prog", home: f.home)?.items.first { $0.title == "target" })
+        XCTAssertNil(item.protectedReason)
+        f.write("Documents/prog/target/deploy/prog-keypair.json")
+        let outcome = Cleaner.clean([item.stampingIdentities()], home: f.home, runningBundleIDs: [], trash: f.trasher)
+        XCTAssertTrue(outcome.failures.first?.reason.contains("prog-keypair.json") ?? false)
+        XCTAssertTrue(f.exists("Documents/prog/target/deploy/prog-keypair.json"))
+    }
+
+    func testRewrittenFileIsNotAChange() throws {
+        let f = try Fixture()
+        f.write("Library/Preferences/com.exemple.app.plist")
+        f.write("Library/Preferences/com.exemple.devenu-dossier.plist")
+        func item(_ name: String) -> CleanupItem {
+            CleanupItem(id: name, title: name, detail: "", path: f.home + "/Library/Preferences/" + name, size: 1, safety: .safe,
+                        category: .orphans, group: "", method: .trash, ruleID: "t").stampingIdentities()
+        }
+        let plist = item("com.exemple.app.plist")
+        let retyped = item("com.exemple.devenu-dossier.plist")
+        // Réécriture d'un bloc (nouvel inode), comme cfprefsd à la fermeture de l'app.
+        try Data("nouveau".utf8).write(to: URL(fileURLWithPath: plist.path!), options: .atomic)
+        // Fichier remplacé par un dossier : changement de type.
+        try FileManager.default.moveItem(atPath: retyped.path!, toPath: f.outside + "/ancien.plist")
+        f.mkdir("Library/Preferences/com.exemple.devenu-dossier.plist")
+        XCTAssertNil(Cleaner.changedSinceScan(plist))
+        XCTAssertNotNil(Cleaner.changedSinceScan(retyped))
+    }
+
+    func testOtherInstallFilter() {
+        let home = "/Users/x"
+        let app = "/Applications/Discord.app"
+        func other(_ p: String, readOnly: [String] = []) -> Bool {
+            AppUninstaller.isOtherInstall(p, of: app, home: home, readOnlyVolumes: readOnly)
+        }
+        XCTAssertTrue(other("/Applications/Anciennes/Discord.app"))
+        XCTAssertTrue(other("/Users/x/Applications/Discord.app"))
+        XCTAssertTrue(other("/Users/x/Downloads/Discord.app"))
+        XCTAssertTrue(other("/Volumes/SSD/Applications/Discord.app"))
+        XCTAssertFalse(other(app))
+        XCTAssertFalse(other("/Users/x/Library/Application Support/discord/app-1.0.9/Discord.app"))
+        XCTAssertFalse(other("/Applications/Discord.app/Contents/Library/LoginItems/Discord.app"), "dans son propre bundle")
+        XCTAssertFalse(other("/Applications/Amphetamine.app/Contents/Library/LoginItems/Helper.app"))
+        XCTAssertFalse(other("/Users/x/Documents/Discord/build.noindex/Build/Products/Debug/Discord.app"))
+        XCTAssertFalse(other("/Users/x/Library/Developer/Xcode/DerivedData/D-abc/Build/Products/Debug/Discord.app"))
+        XCTAssertFalse(other("/Users/x/Documents/Discord/build/Discord.app"))
+        XCTAssertFalse(other("/Volumes/Discord/Discord.app", readOnly: ["/Volumes/Discord"]), "image disque")
+        XCTAssertFalse(other("/private/var/folders/ab/T/AppTranslocation/1234/d/Discord.app"))
+        XCTAssertFalse(other("/Users/x/.Trash/Discord.app"))
+    }
+
+    func testAdminRetryDependsOnTheErrorNotTheText() throws {
+        let f = try Fixture()
+        let contents = f.home + "/Applications/Permission Manager.app/Contents"
+        f.mkdir("Applications/Permission Manager.app/Contents/MacOS")
+        let plist: NSDictionary = ["CFBundleIdentifier": "com.exemple.permission", "CFBundleExecutable": "PM", "CFBundlePackageType": "APPL"]
+        plist.write(toFile: contents + "/Info.plist", atomically: true)
+        let app = try XCTUnwrap(AppUninstaller.listApps(home: f.home).first { $0.path.hasPrefix(f.home) })
+
+        final class Calls: @unchecked Sendable { var identities: [FileIdentity?] = [] }
+        let calls = Calls()
+        let admin: @Sendable (String, FileIdentity?) -> String? = { _, identity in calls.identities.append(identity); return "refusé" }
+
+        // Erreur sans rapport avec les droits, mais « Permission » dans le nom de l'app : pas de mot de passe.
+        let other: Cleaner.Trasher = { _ in throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteVolumeReadOnlyError) }
+        _ = AppUninstaller.uninstall(app, leftovers: [], home: f.home, runningBundleIDs: [], trash: other, adminRemove: admin, installed: [])
+        XCTAssertTrue(calls.identities.isEmpty)
+
+        // Vrai refus de droits : reprise administrateur, avec l'identité relevée à la lecture de la liste.
+        let denied: Cleaner.Trasher = { _ in throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError) }
+        let outcome = AppUninstaller.uninstall(app, leftovers: [], home: f.home, runningBundleIDs: [], trash: denied, adminRemove: admin, installed: [])
+        XCTAssertEqual(calls.identities, [app.identity])
+        XCTAssertEqual(outcome.failures.first?.reason, "refusé")
+        XCTAssertTrue(f.exists("Applications/Permission Manager.app"))
+    }
+}
+
+final class InstallersAndReferencesTests: XCTestCase {
+    func testInstallerZipListing() {
+        XCTAssertTrue(InstallerArchive.listsOnlyInstallers("Foo.app/\nFoo.app/Contents/Info.plist\n__MACOSX/._Foo.app\n"))
+        XCTAssertTrue(InstallerArchive.listsOnlyInstallers("Setup.pkg\n"))
+        XCTAssertTrue(InstallerArchive.listsOnlyInstallers("Outil.dmg\n.DS_Store\n"))
+        XCTAssertFalse(InstallerArchive.listsOnlyInstallers("Foo.app/Contents/Info.plist\nLisez-moi.pdf\n"), "douteux")
+        XCTAssertFalse(InstallerArchive.listsOnlyInstallers("Projet/Foo.app/Contents/Info.plist\n"), "pas au premier niveau")
+        XCTAssertFalse(InstallerArchive.listsOnlyInstallers("photo.jpg\n"))
+        XCTAssertFalse(InstallerArchive.listsOnlyInstallers(""))
+    }
+
+    func testOldInstallersOnDesktopAndZips() throws {
+        let f = try Fixture()
+        let old = Date(timeIntervalSinceNow: -30 * 86_400)
+        func random(_ relative: String, bytes: Int = 1_200_000) {
+            let path = f.home + "/" + relative
+            try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            var data = Data(count: bytes)
+            data.withUnsafeMutableBytes { arc4random_buf($0.baseAddress!, bytes) }
+            FileManager.default.createFile(atPath: path, contents: data)
+        }
+        func zip(_ name: String, _ entries: [String]) {
+            _ = Shell.run("/usr/bin/zip", ["-q", "-r", "-0", f.home + "/Downloads/" + name] + entries, currentDirectory: f.home + "/src")
+        }
+        random("Desktop/vieux.dmg")
+        random("Desktop/Paquet.mpkg")
+        random("Downloads/recent.pkg")
+        random("src/Foo.app/Contents/MacOS/Foo")
+        random("src/photos/vacances.jpg")
+        zip("Foo.zip", ["Foo.app"])
+        zip("photos.zip", ["photos"])
+        random("Downloads/abime.zip")
+        for p in ["Desktop/vieux.dmg", "Desktop/Paquet.mpkg", "Downloads/Foo.zip", "Downloads/photos.zip", "Downloads/abime.zip"] {
+            try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: f.home + "/" + p)
+        }
+        let rule = try XCTUnwrap(RuleCatalog.systemRules().first { $0.id == "old-installers" })
+        let items = RuleScanner.scan(rule: rule, home: f.home)
+        XCTAssertEqual(Set(items.compactMap(\.path)), [f.home + "/Desktop/vieux.dmg", f.home + "/Desktop/Paquet.mpkg", f.home + "/Downloads/Foo.zip"])
+        XCTAssertTrue(items.allSatisfy { $0.safety == .review && !$0.isPreselected && $0.protectedReason == nil })
+    }
+
+    func testReferencesShowFileAndLineOnly() throws {
+        let f = try Fixture()
+        try """
+        # alias cursor=/Applications/Cursor.app
+        export OPENAI_API_KEY=sk-secret
+        alias c="cursor ."
+        source ~/.cursorrules
+        export PATH="/opt/homebrew/opt/postgresql@16/bin:$PATH"
+        alias gh=hub
+        """.write(toFile: f.home + "/.zshrc", atomically: true, encoding: .utf8)
+        f.mkdir(".claude")
+        try #"{"mcpServers": {"x": {"command": "/Applications/Cursor.app/Contents/MacOS/Cursor", "env": {"KEY": "sk-1"}}}}"#
+            .write(toFile: f.home + "/.claude.json", atomically: true, encoding: .utf8)
+
+        let app = InstalledApp(path: "/Applications/Cursor.app", name: "Cursor", bundleID: "com.todesktop.cursor", version: nil,
+                               executable: "Cursor", teamID: nil, embeddedBundleIDs: [], isAppStore: false, size: nil, lastUsed: nil)
+        let refs = ReferenceFinder.find(ReferenceFinder.terms(for: app), in: ReferenceFinder.configFiles(home: f.home))
+        XCTAssertEqual(refs.map { "\(($0.path as NSString).lastPathComponent):\($0.line)" }, [".zshrc:3", ".claude.json:1"])
+        XCTAssertEqual(refs.last?.term, "/Applications/Cursor.app")
+        XCTAssertFalse(refs.contains { $0.term.contains("sk-") }, "jamais le contenu de la ligne")
+
+        let brew = ReferenceFinder.find(ReferenceFinder.terms(forPackage: "postgresql@16", isCask: false), in: ReferenceFinder.configFiles(home: f.home))
+        XCTAssertEqual(brew.map(\.line), [5])
+        // Nom trop court : seul le chemin Homebrew compte, « gh » en mot entier n'est pas cherché.
+        XCTAssertTrue(ReferenceFinder.find(ReferenceFinder.terms(forPackage: "gh", isCask: false), in: ReferenceFinder.configFiles(home: f.home)).isEmpty)
+        XCTAssertTrue(ReferenceFinder.find(ReferenceFinder.terms(forPackage: "absent", isCask: true), in: ReferenceFinder.configFiles(home: f.home)).isEmpty)
+    }
+}
+
+final class LastFixesTests: XCTestCase {
+    func testWorktreeWithUnsavedEnvIsProtected() async throws {
+        let f = try Fixture()
+        let rel = "Documents/site"
+        f.write(rel + "/package.json")
+        try ".env\n.env.*\n".write(toFile: f.home + "/" + rel + "/.gitignore", atomically: true, encoding: .utf8)
+        f.git(["init", "-q"], in: rel)
+        f.git(["add", "."], in: rel)
+        f.git(["commit", "-qm", "init"], in: rel)
+        try "API=principal\n".write(toFile: f.home + "/" + rel + "/.env", atomically: true, encoding: .utf8)
+        f.git(["worktree", "add", "-q", "-b", "claude/diff", ".claude/worktrees/diff"], in: rel)
+        f.git(["worktree", "add", "-q", "-b", "claude/copie", ".claude/worktrees/copie"], in: rel)
+        // Différent du dépôt principal : perdu si le worktree part.
+        try "API=autre\n".write(toFile: f.home + "/" + rel + "/.claude/worktrees/diff/.env", atomically: true, encoding: .utf8)
+        // Simple copie identique : rien à perdre.
+        try "API=principal\n".write(toFile: f.home + "/" + rel + "/.claude/worktrees/copie/.env", atomically: true, encoding: .utf8)
+
+        let result = await ProjectScanner.scan(roots: ["~/Documents"], home: f.home)
+        let diff = try XCTUnwrap(result.items.first { $0.id == "worktree|" + f.home + "/" + rel + "/.claude/worktrees/diff" })
+        XCTAssertTrue(diff.protectedReason?.contains(".env") ?? false, diff.protectedReason ?? "nil")
+        XCTAssertFalse(diff.protectedReason?.contains("API") ?? true, "jamais le contenu")
+        let copie = try XCTUnwrap(result.items.first { $0.id == "worktree|" + f.home + "/" + rel + "/.claude/worktrees/copie" })
+        XCTAssertNil(copie.protectedReason)
+
+        // Un .env.local apparaît après l'analyse : refus juste avant la suppression.
+        try "X=1\n".write(toFile: f.home + "/" + rel + "/.claude/worktrees/copie/.env.local", atomically: true, encoding: .utf8)
+        var forged = diff
+        forged.protectedReason = nil
+        let outcome = Cleaner.clean([forged, copie], home: f.home, runningBundleIDs: [], trash: f.trasher)
+        XCTAssertEqual(outcome.failures.count, 2, "\(outcome.failures.map(\.reason))")
+        XCTAssertTrue(f.exists(rel + "/.claude/worktrees/diff/.env"))
+        XCTAssertTrue(f.exists(rel + "/.claude/worktrees/copie/.env.local"))
+    }
+
+    func testCommandNamesAreCaseSensitive() throws {
+        let f = try Fixture()
+        try "alias x=CURSOR\nalias y=Cursor\n".write(toFile: f.home + "/.zshrc", atomically: true, encoding: .utf8)
+        let app = InstalledApp(path: "/Applications/Cursor.app", name: "Cursor", bundleID: "com.todesktop.cursor", version: nil,
+                               executable: "Cursor", teamID: nil, embeddedBundleIDs: [], isAppStore: false, size: nil, lastUsed: nil)
+        let refs = ReferenceFinder.find(ReferenceFinder.terms(for: app), in: [f.home + "/.zshrc"])
+        XCTAssertEqual(refs.map(\.line), [2])
+    }
+
+    func testAdminScriptCompilesAndTimeoutIsReported() throws {
+        let f = try Fixture()
+        let r = Shell.run("/usr/bin/osacompile", ["-o", f.root + "/admin.scpt"] + Cleaner.adminScript.flatMap { ["-e", $0] })
+        XCTAssertEqual(r.status, 0, r.stderr)
+        let slow = Shell.run("/bin/sleep", ["5"], timeout: 0.3)
+        XCTAssertTrue(slow.timedOut)
+        XCTAssertFalse(Shell.run("/usr/bin/true", []).timedOut)
     }
 }

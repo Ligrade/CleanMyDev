@@ -221,6 +221,17 @@ private struct AppDetail: View {
                     }
                 }
             }
+
+            // Fichiers de configuration qui citent encore l'app : signalés seulement, rien n'est modifié.
+            if !u.isSearchingLeftovers && !u.references.isEmpty {
+                section("Encore cité dans") {
+                    ForEach(Array(u.references.prefix(ReferenceFinder.displayLimit).enumerated()), id: \.element.id) { index, reference in
+                        if index > 0 { BlockDivider(leading: 40) }
+                        ConfigReferenceRow(reference: reference)
+                    }
+                    MoreReferencesRow(total: u.references.count)
+                }
+            }
         }
     }
 
@@ -323,6 +334,44 @@ private struct AppBundleRow: View {
                 ProgressView().controlSize(.mini)
             }
             Button { model.reveal(path: app.path) } label: { Image(systemName: "arrow.up.forward.app") }
+                .buttonStyle(.borderless).help("Afficher dans le Finder")
+        }
+        .padding(.horizontal, Theme.Space.m)
+        .padding(.vertical, Theme.Space.s + 2)
+    }
+}
+
+/// « et N autres » sous une liste de références plafonnée ; rien si tout est affiché.
+struct MoreReferencesRow: View {
+    let total: Int
+
+    var body: some View {
+        let more = total - ReferenceFinder.displayLimit
+        if more > 0 {
+            Text("et \(more) autre\(more > 1 ? "s" : "")")
+                .font(.caption).foregroundStyle(.secondary)
+                .padding(.horizontal, Theme.Space.m)
+                .padding(.vertical, Theme.Space.s)
+        }
+    }
+}
+
+/// Un fichier de configuration qui cite encore une app ou un paquet : fichier, ligne et terme, jamais le contenu.
+struct ConfigReferenceRow: View {
+    @Environment(AppModel.self) private var model
+    let reference: ConfigReference
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "doc.text").foregroundStyle(.secondary).frame(width: 20)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(Paths.abbreviate(reference.path)) · ligne \(reference.line)")
+                    .lineLimit(1).truncationMode(.middle)
+                Text("Cite « \(Paths.abbreviate(reference.term)) » : à retirer à la main si besoin")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            }
+            Spacer()
+            Button { model.reveal(path: reference.path) } label: { Image(systemName: "arrow.up.forward.app") }
                 .buttonStyle(.borderless).help("Afficher dans le Finder")
         }
         .padding(.horizontal, Theme.Space.m)

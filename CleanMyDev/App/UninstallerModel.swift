@@ -20,6 +20,8 @@ final class UninstallerModel {
     var selectedPath: String?
 
     private(set) var leftovers: [CleanupItem] = []
+    /// Fichiers de configuration qui citent encore l'app (fichier et ligne seulement, lecture seule).
+    private(set) var references: [ConfigReference] = []
     private(set) var isSearchingLeftovers = false
     /// Ce qui partira à la suppression : tout ce qui peut partir est coché d'office.
     private(set) var leftoverSelection: Set<String> = []
@@ -76,6 +78,7 @@ final class UninstallerModel {
         if let selectedPath, !apps.contains(where: { $0.path == selectedPath }) {
             self.selectedPath = nil
             leftovers = []
+            references = []
         }
     }
 
@@ -90,22 +93,30 @@ final class UninstallerModel {
         leftoverTask?.cancel()
         selectedPath = path
         leftovers = []
+        references = []
         leftoverSelection = []
-        guard let app = selectedApp else {
+        guard let index = apps.firstIndex(where: { $0.path == path }) else {
             isSearchingLeftovers = false
             return
         }
+        // Identité relevée maintenant : une app mise à jour depuis la lecture de la liste (nouveau dossier)
+        // ne doit pas bloquer sa désinstallation jusqu'au prochain lancement.
+        apps[index].identity = FileIdentity.of(apps[index].path)
+        let app = apps[index]
         isSearchingLeftovers = true
         removeApp = true
+        let installed = apps
         leftoverTask = Task.detached(priority: .userInitiated) { [weak self] in
-            let found = AppUninstaller.leftovers(for: app)
-            await self?.setLeftovers(found, for: app.path)
+            let found = AppUninstaller.leftovers(for: app, installed: installed)
+            let refs = ReferenceFinder.find(ReferenceFinder.terms(for: app), in: ReferenceFinder.configFiles())
+            await self?.setLeftovers(found, references: refs, for: app.path)
         }
     }
 
-    private func setLeftovers(_ found: [CleanupItem], for path: String) {
+    private func setLeftovers(_ found: [CleanupItem], references refs: [ConfigReference], for path: String) {
         guard path == selectedPath else { return }
         leftovers = found
+        references = refs
         leftoverSelection = Set(found.filter(\.isSelectable).map(\.id))
         isSearchingLeftovers = false
     }
@@ -141,6 +152,7 @@ final class UninstallerModel {
         if let selectedPath, gone.contains(selectedPath) {
             self.selectedPath = nil
             leftovers = []
+            references = []
             leftoverSelection = []
         } else if let selectedPath {
             select(selectedPath)

@@ -30,6 +30,8 @@ struct CleanupRule: Sendable, Identifiable {
     var childOwnsBundleID: Bool = false
     /// Ne garder que les enfants plus anciens que ce nombre de jours.
     var olderThanDays: Int?
+    /// Dernier filtre, après l'âge et la taille (ex. ne garder que les ZIP qui contiennent un installeur).
+    var accepts: (@Sendable (String) -> Bool)? = nil
 }
 
 /// Dossiers de cache dont le nom n'est pas l'identifiant de l'app propriétaire.
@@ -40,6 +42,29 @@ let cacheOwnerAliases: [String: [String]] = [
     "Zed": ["dev.zed.Zed"], "JetBrains": ["com.jetbrains.intellij", "com.jetbrains.pycharm", "com.google.android.studio"],
     "Steam": ["com.valvesoftware.steam"], "Arc": ["company.thebrowser.Browser"],
 ]
+
+/// ZIP d'installation : une archive dont le premier niveau ne contient qu'une app, un paquet ou une image disque.
+enum InstallerArchive {
+    static let installerExtensions: Set<String> = ["app", "pkg", "mpkg", "dmg"]
+
+    /// Lit l'index de l'archive (`zipinfo -1`), sans rien extraire. Illisible, trop lent ou douteux : non.
+    static func isInstallerZip(_ path: String) -> Bool {
+        let r = Shell.run("/usr/bin/zipinfo", ["-1", path], timeout: 10)
+        guard r.status == 0 else { return false }
+        return listsOnlyInstallers(r.stdout)
+    }
+
+    /// Les entrées de premier niveau (hors __MACOSX et .DS_Store) sont toutes des installeurs, et il y en a au moins un.
+    static func listsOnlyInstallers(_ listing: String) -> Bool {
+        var top = Set<String>()
+        for line in listing.split(separator: "\n", omittingEmptySubsequences: true) {
+            guard let first = line.split(separator: "/", omittingEmptySubsequences: false).first.map(String.init),
+                  !first.isEmpty, first != "__MACOSX", first != ".DS_Store" else { continue }
+            top.insert(first)
+        }
+        return !top.isEmpty && top.allSatisfy { installerExtensions.contains(($0 as NSString).pathExtension.lowercased()) }
+    }
+}
 
 enum RuleScanner {
     /// Exécute toutes les règles en parallèle et retourne les éléments trouvés.
@@ -97,6 +122,7 @@ enum RuleScanner {
             if let cutoff, let modified, modified > cutoff { continue }
             let size = SizeCalculator.size(of: path)
             guard size.bytes >= rule.minimumSize else { continue }
+            if let accepts = rule.accepts, !accepts(path) { continue }
 
             var protectedReason: String?
             if case .trash = rule.method, case let .refused(reason) = guardrail.check(path) {

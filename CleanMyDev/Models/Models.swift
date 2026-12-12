@@ -140,12 +140,48 @@ struct CleanupItem: Identifiable, Sendable, Hashable, Codable {
     var regenerable: Bool = false
     /// Autres chemins nettoyés avec cet élément (ex. fichiers d'un même projet Claude).
     var additionalPaths: [String] = []
+    /// Identité de chaque chemin relevée à l'analyse (périphérique + inode), revérifiée avant de supprimer.
+    /// Optionnel : les analyses enregistrées avant ce champ se relisent sans lui.
+    var identities: [String: FileIdentity]? = nil
 
     var allPaths: [String] { (path.map { [$0] } ?? []) + additionalPaths }
+
+    /// Le même élément avec l'identité actuelle de ses chemins, à relever au moment de l'analyse.
+    func stampingIdentities() -> CleanupItem {
+        var copy = self
+        var found: [String: FileIdentity] = [:]
+        for p in allPaths { found[p] = FileIdentity.of(p) }
+        copy.identities = found.isEmpty ? nil : found
+        return copy
+    }
 
     var isSelectable: Bool { protectedReason == nil && method.isActionable }
     var isPreselected: Bool { isSelectable && safety == .safe }
     var url: URL? { path.map { URL(fileURLWithPath: $0) } }
+}
+
+/// Identité d'un chemin sur le disque : un élément remplacé (supprimé puis recréé, lien changé) n'a plus la même.
+/// Ni date de modification ni taille : un cache change sans cesse sans être remplacé. Ni numéro de périphérique :
+/// il change quand un SSD est rebranché.
+struct FileIdentity: Codable, Sendable, Hashable {
+    var inode: UInt64
+    /// Type de l'entrée (`st_mode & S_IFMT`) : fichier, dossier, lien…
+    var type: UInt16
+
+    /// Sans suivre le dernier lien symbolique : c'est le lien lui-même qui part à la Corbeille.
+    static func of(_ path: String) -> FileIdentity? {
+        var st = stat()
+        guard lstat(path, &st) == 0 else { return nil }
+        return FileIdentity(inode: UInt64(st.st_ino), type: UInt16(st.st_mode & S_IFMT))
+    }
+
+    /// Même élément qu'à l'analyse ? Un fichier ordinaire réécrit d'un bloc par macOS (préférences .plist)
+    /// change d'inode sans être remplacé : pour lui, seul un changement de type compte.
+    /// Dossiers et liens gardent la comparaison d'inode.
+    func isSameItem(as current: FileIdentity) -> Bool {
+        guard type == current.type else { return false }
+        return type == UInt16(S_IFREG) || inode == current.inode
+    }
 }
 
 /// Une entrée de l'historique des nettoyages.
@@ -168,6 +204,8 @@ struct CleanupOutcome: Sendable {
     var succeeded: [CleanupItem] = []
     var failures: [(item: CleanupItem, reason: String)] = []
     var entries: [HistoryEntry] = []
+    /// Éléments refusés par le système de fichiers faute de droits (ex. app installée par root).
+    var permissionDeniedIDs: Set<String> = []
 }
 
 /// Erreurs non bloquantes remontées pendant l'analyse.
