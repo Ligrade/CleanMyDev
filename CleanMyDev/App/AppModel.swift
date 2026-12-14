@@ -11,6 +11,8 @@ enum SidebarDestination: Hashable {
     case running
     case icloud
     case localAlbums
+    case explorer
+    case intel
     case history
 }
 
@@ -28,6 +30,10 @@ final class AppModel {
     var destination: SidebarDestination? = .overview
     /// Écran « Applications » : désinstallation avec recherche des restes.
     let uninstaller = UninstallerModel()
+    /// Explorateur de disque : où part la place.
+    let explorer = DiskExplorerModel()
+    /// Retrait du code Intel des apps universelles.
+    let intel = IntelSlicesModel()
     var phase: ScanPhase = .idle
     var progressText = ""
     var scanningCategories: Set<CleanupCategory> = []
@@ -99,6 +105,8 @@ final class AppModel {
 
     init() {
         uninstaller.owner = self
+        explorer.owner = self
+        intel.owner = self
         // Avant de restaurer l'analyse : elle a besoin de savoir ce qui est gardé.
         (keptEntries, keptStoreProblem, keptStoreReadOnly) = KeepStore.loadChecked()
         preselectionDisabled = keptStoreProblem != nil
@@ -169,6 +177,9 @@ final class AppModel {
     func isKept(_ item: CleanupItem) -> Bool { keptItems[item.id] != nil }
 
     private var keptKeys: Set<String> { Set(keptEntries.map(\.key)) }
+
+    /// Chemins des éléments gardés (une clé peut en réunir plusieurs).
+    var keptPaths: [String] { keptEntries.flatMap { $0.key.split(separator: "\n").map(String.init) }.filter { $0.hasPrefix("/") } }
 
     /// L'utilisateur a lu l'avertissement sur la liste des éléments gardés : le nettoyage redevient possible.
     /// La copie de côté existe : on repart d'un fichier propre, sinon l'alerte et la copie reviendraient à chaque lancement.
@@ -613,7 +624,8 @@ final class AppModel {
         }
     }
 
-    private func finishClean(_ outcome: CleanupOutcome, jobs: [UninstallJob]) {
+    private func finishClean(_ outcome: CleanupOutcome, jobs: [UninstallJob], explorerUpdated: Bool = false) {
+        if !explorerUpdated { explorer.invalidate() }
         for job in jobs { uninstallJobs[job.app.path] = nil }
         uninstaller.didClean(jobs.filter(\.removeApp).map(\.app.path))
         // Un reste d'app également listé par l'analyse disparaît des deux côtés.
@@ -725,6 +737,90 @@ final class AppModel {
             let outcome = LocalAlbums.remove(albums)
             await self?.finishRemovingLocalAlbums(outcome)
         }
+    }
+
+    // MARK: Explorateur de disque
+
+    /// Met un élément de l'explorateur à la Corbeille (après confirmation dans l'écran). Juste avant :
+    /// git et clés revérifiés, puis `Cleaner` (garde-fou, identité relevée au calcul, Historique).
+    func trashExplored(_ node: DiskExplorer.Node) {
+        guard !isCleaning, keptStoreProblem == nil, ScanReport.outputDirectory == nil else { return }
+        isCleaning = true
+        progressText = "Mise à la Corbeille de « \(node.name) »…"
+        let ignored = AppSettings.ignoredFolders
+        let kept = keptPaths
+        Task.detached(priority: .userInitiated) { [weak self] in
+            var item = DiskExplorer.item(for: node)
+            item.protectedReason = DiskExplorer.refusal(for: node.path, guardrail: PathGuard(), ignored: ignored, kept: kept, deep: true,
+                                                        running: DiskExplorer.runningApps())
+            let outcome = Cleaner.clean([item])
+            await self?.finishTrashExplored(outcome, node: node)
+        }
+    }
+
+    private func finishTrashExplored(_ outcome: CleanupOutcome, node: DiskExplorer.Node) {
+        if !outcome.succeeded.isEmpty {
+            explorer.didTrash(node)
+            // Ce que l'analyse listait dedans est parti avec lui.
+            for (id, item) in items where item.allPaths.contains(where: { $0 == node.path || $0.hasPrefix(node.path + "/") }) {
+                items[id] = nil
+                selection.remove(id)
+            }
+        }
+        finishClean(outcome, jobs: [], explorerUpdated: true)
+    }
+
+    // MARK: Code Intel
+
+    /// Retire le code Intel de ces apps, une à une, sur une copie (après confirmation dans l'écran).
+    func stripIntel(_ candidates: [IntelCandidate]) {
+        guard !candidates.isEmpty, !isCleaning, keptStoreProblem == nil, ScanReport.outputDirectory == nil,
+              let lipo = intel.lipo else { return }
+        isCleaning = true
+        let report: @Sendable (String) -> Void = { [weak self] text in
+            Task { @MainActor in self?.progressText = text }
+        }
+        Task.detached(priority: .userInitiated) { [weak self] in
+            var outcome = CleanupOutcome()
+            for candidate in candidates {
+                report("Code Intel de \(candidate.app.name)…")
+                let result = IntelSlices.strip(candidate, tools: IntelSlices.Tools(lipo: lipo))
+                outcome.freed += result.freed
+                outcome.succeeded += result.succeeded
+                outcome.failures += result.failures
+                outcome.entries += result.entries
+                // Historique enregistré après chaque app : un original à la Corbeille n'est jamais perdu de vue.
+                await self?.record(result.entries)
+            }
+            await self?.finishStripIntel(outcome)
+        }
+    }
+
+    private func finishStripIntel(_ outcome: CleanupOutcome) {
+        explorer.invalidate()
+        intel.selection.subtract(outcome.succeeded.compactMap(\.path))
+        // La place n'est rendue qu'une fois la Corbeille vidée : les originaux y sont. Un échec peut avoir laissé
+        // l'app allégée en place (voir l'Historique) : la pastille ne promet pas « intacte ».
+        let done = outcome.succeeded.count
+        let failed = outcome.failures.count
+        let failures = plural(failed, "échec", "échecs") + " · voir l'Historique"
+        let keptAside = outcome.entries.contains { $0.succeeded && ($0.trashedPath?.contains("/CleanMyDev/Originaux/") ?? false) }
+        if done == 0 {
+            showToast(Toast(symbol: "exclamationmark.circle.fill", title: "Code Intel non retiré", detail: failures, isWarning: true))
+        } else {
+            let warn = failed > 0 || keptAside
+            showToast(Toast(symbol: warn ? "exclamationmark.circle.fill" : "checkmark.circle.fill",
+                            title: "Code Intel retiré · \(outcome.freed.formattedBytes)",
+                            detail: failed > 0 ? failures
+                                : keptAside ? "Un original est rangé hors de la Corbeille · voir l'Historique"
+                                : "Originaux à la Corbeille : la place revient en la vidant",
+                            isWarning: warn))
+        }
+        isCleaning = false
+        progressText = ""
+        refreshSystemInfo()
+        intel.reload()
+        if !uninstaller.apps.isEmpty { uninstaller.reload() }
     }
 
     private func finishRemovingLocalAlbums(_ outcome: CleanupOutcome) {
@@ -876,11 +972,13 @@ final class AppModel {
             HistoryStore.save(history)
         }
         restoreMessage = "« \(entry.title) » a été remis à sa place."
+        explorer.invalidate()
         refreshSystemInfo()
     }
 
     /// Ajoute des entrées à l'historique (désinstallations…).
     func record(_ entries: [HistoryEntry]) {
+        guard !entries.isEmpty else { return }
         history.insert(contentsOf: entries.reversed(), at: 0)
         HistoryStore.save(history)
         refreshSystemInfo()

@@ -146,7 +146,8 @@ enum Cleaner {
                 }
                 outcome.entries.append(contentsOf: entries)
                 if errors.isEmpty {
-                    outcome.freed += item.size
+                    // Déjà disparu en entier : rien n'a été libéré ici.
+                    if !entries.isEmpty { outcome.freed += item.size }
                     outcome.succeeded.append(item)
                 } else {
                     fail(errors.joined(separator: "\n"))
@@ -156,7 +157,9 @@ enum Cleaner {
                 guard let path = item.path else { fail("Chemin manquant."); continue }
                 if case let .refused(reason) = guardrail.check(path) { fail("Refusé : " + reason); continue }
                 // Revérification juste avant : aucune modification non commitée.
-                if let status = GitInspector.status(of: path), status.uncommittedCount > 0 {
+                // État illisible : on ne supprime pas à l'aveugle.
+                guard let status = GitInspector.status(of: path) else { fail("État git illisible."); continue }
+                if status.uncommittedCount > 0 {
                     fail("Le worktree contient des modifications non commitées.")
                     continue
                 }
@@ -166,9 +169,9 @@ enum Cleaner {
                     continue
                 }
                 // Sans --force : git refuse lui-même un worktree modifié ou verrouillé.
-                let r = Shell.run(GitInspector.gitPath, ["-C", repository, "worktree", "remove", path], timeout: 120)
+                let r = GitInspector.run(["worktree", "remove", path], in: repository, filters: true, filterSources: [path], timeout: 120)
                 if r.succeeded {
-                    _ = Shell.run(GitInspector.gitPath, ["-C", repository, "worktree", "prune"], timeout: 30)
+                    _ = GitInspector.run(["worktree", "prune"], in: repository, timeout: 30)
                     outcome.freed += item.size
                     outcome.succeeded.append(item)
                     outcome.entries.append(entry(for: item, succeeded: true, message: "La branche reste dans le dépôt."))

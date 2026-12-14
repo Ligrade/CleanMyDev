@@ -102,9 +102,19 @@ enum CleanupMethod: Codable, Sendable, Hashable {
         case .trash: "Mise à la Corbeille"
         case .gitWorktreeRemove: "git worktree remove"
         case let .command(executable, arguments):
-            ([URL(fileURLWithPath: executable).lastPathComponent] + arguments).joined(separator: " ")
+            Self.commandLabel(executable: executable, arguments: arguments)
         case .displayOnly: "Information seulement"
         }
+    }
+
+    /// Libellé sans chemin ni option : « git worktree prune », « xcrun simctl delete … ».
+    static func commandLabel(executable: String, arguments: [String]) -> String {
+        let tool = URL(fileURLWithPath: executable).lastPathComponent
+        // git : seulement la sous-commande, après les options globales (-c clé=valeur, -C dossier, --no-pager).
+        if tool == "git", let c = arguments.lastIndex(of: "-C") {
+            return (["git"] + arguments.dropFirst(c + 2).filter { !$0.contains("/") }).joined(separator: " ")
+        }
+        return ([tool] + arguments.map { $0.contains("/") ? "…" : $0 }).joined(separator: " ")
     }
 
     var isActionable: Bool {

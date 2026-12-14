@@ -36,12 +36,65 @@ struct GitWorktree: Sendable, Hashable {
 enum GitInspector {
     static var gitPath: String { Shell.which("git") ?? "/usr/bin/git" }
 
+    /// Options de chaque appel : la configuration d'un dépôt cloné ne doit lancer aucune commande
+    /// (fsmonitor, hooks, vérification de signature, maintenance automatique, pager).
+    static let safeOptions = ["--no-pager", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+                              "-c", "log.showSignature=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
+                              "-c", "core.untrackedCache=false", "-c", "submodule.recurse=false"]
+
+    /// git dans `directory`, avec les options sûres. `filters` : neutralise aussi les filtres du dépôt
+    /// (clean, smudge, process), que `status` et `worktree remove` lanceraient sur les fichiers modifiés.
+    /// Si la liste des filtres ne peut pas être lue, git n'est pas lancé (échec).
+    /// `filterSources` : autres dossiers dont les filtres comptent aussi (ex. le worktree, qui peut avoir sa propre configuration).
+    static func run(_ arguments: [String], in directory: String, filters: Bool = false, filterSources: [String] = [],
+                    timeout: TimeInterval = 30) -> Shell.Output {
+        var environment: [String: String] = [:]
+        if filters {
+            var overrides: [(key: String, value: String)] = []
+            for source in [directory] + filterSources {
+                guard let found = filterOverrides(in: source) else { return Shell.Output(status: -1, stdout: "", stderr: "Configuration git illisible.") }
+                overrides += found.filter { new in !overrides.contains { $0.key == new.key } }
+            }
+            // Passés par l'environnement : clé et valeur exactes, quel que soit le nom du filtre. Hérités par les git enfants.
+            environment["GIT_CONFIG_COUNT"] = String(overrides.count)
+            for (i, override) in overrides.enumerated() {
+                environment["GIT_CONFIG_KEY_\(i)"] = override.key
+                environment["GIT_CONFIG_VALUE_\(i)"] = override.value
+            }
+        }
+        return Shell.run(gitPath, safeOptions + ["-C", directory] + arguments, environment: environment, timeout: timeout)
+    }
+
+    /// Clés `filter.<nom>.*` déclarées par le dépôt lui-même (portées local et worktree) remplacées par des valeurs
+    /// vides (aucune commande), ou nil si illisibles. Les filtres de l'utilisateur (global, système, ex. git-lfs) restent.
+    static func filterOverrides(in directory: String) -> [(key: String, value: String)]? {
+        let r = Shell.run(gitPath, safeOptions + ["-C", directory, "config", "-z", "--show-scope", "--name-only", "--get-regexp", #"^filter\."#],
+                          timeout: 10)
+        // Code 1 : aucun filtre.
+        guard r.succeeded || (r.status == 1 && !r.timedOut) else { return nil }
+        // Sortie : portée NUL clé NUL, par paires.
+        let fields = r.stdout.split(separator: "\0", omittingEmptySubsequences: false).map(String.init)
+        var names = Set<String>()
+        var i = 0
+        while i + 1 < fields.count {
+            let (scope, key) = (fields[i], fields[i + 1])
+            i += 2
+            guard scope == "local" || scope == "worktree" else { continue }
+            // filter.<nom>.<variable> : le nom peut contenir des points.
+            guard key.hasPrefix("filter."), let last = key.lastIndex(of: "."), last > key.index(key.startIndex, offsetBy: 6) else { continue }
+            names.insert(String(key[key.index(key.startIndex, offsetBy: 7)..<last]))
+        }
+        return names.sorted().flatMap { name in
+            ["clean", "smudge", "process"].map { (key: "filter." + name + "." + $0, value: "") } + [(key: "filter." + name + ".required", value: "false")]
+        }
+    }
+
     static func isRepositoryRoot(_ path: String) -> Bool {
         Paths.lexists(path + "/.git")
     }
 
     static func status(of path: String) -> GitStatus? {
-        let out = Shell.run(gitPath, ["-C", path, "status", "--porcelain=v1", "--branch", "--untracked-files=normal"], timeout: 20)
+        let out = run(["status", "--porcelain=v1", "--branch", "--untracked-files=normal", "--ignore-submodules=dirty"], in: path, filters: true, timeout: 20)
         guard out.succeeded else { return nil }
         var branch: String?
         var ahead: Int?
@@ -67,20 +120,23 @@ enum GitInspector {
                 count += 1
             }
         }
-        let remotes = Shell.run(gitPath, ["-C", path, "remote"], timeout: 10)
+        // Sous-modules : leur travail non commité est relu dans chacun, avec les mêmes options sûres et leurs propres
+        // filtres neutralisés (git ne lance pas lui-même de status dans un sous-module : --ignore-submodules=dirty).
+        count += submoduleChanges(in: path, depth: 0)
+        let remotes = run(["remote"], in: path, timeout: 10)
         let hasRemote = remotes.succeeded && !remotes.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
         // Sans branche suivie, on compte les commits absents de tous les remotes.
         if !hasUpstream {
             if hasRemote {
-                let r = Shell.run(gitPath, ["-C", path, "rev-list", "--count", "HEAD", "--not", "--remotes"], timeout: 10)
+                let r = run(["rev-list", "--count", "HEAD", "--not", "--remotes"], in: path, timeout: 10)
                 ahead = r.succeeded ? Int(r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) : nil
             } else {
                 ahead = nil
             }
         }
 
-        let log = Shell.run(gitPath, ["-C", path, "log", "-1", "--format=%ct%x09%s"], timeout: 10)
+        let log = run(["log", "-1", "--no-show-signature", "--format=%ct%x09%s"], in: path, timeout: 10)
         var date: Date?
         var subject: String?
         if log.succeeded {
@@ -92,8 +148,29 @@ enum GitInspector {
                          lastCommitDate: date, lastCommitSubject: subject)
     }
 
+    /// Fichiers modifiés ou non suivis dans les sous-modules extraits de `path` (sur 3 niveaux au plus).
+    /// Un sous-module illisible compte pour un changement : mieux vaut le signaler que le taire.
+    static func submoduleChanges(in path: String, depth: Int) -> Int {
+        let r = run(["ls-files", "-z", "--stage"], in: path, timeout: 20)
+        guard r.succeeded else { return 1 }
+        var count = 0
+        for entry in r.stdout.split(separator: "\0") where entry.hasPrefix("160000 ") {
+            guard let tab = entry.firstIndex(of: "\t") else { continue }
+            let sub = path + "/" + entry[entry.index(after: tab)...]
+            // Non extrait : rien sur le disque.
+            guard Paths.lexists(sub + "/.git") else { continue }
+            // Au-delà de 3 niveaux, on ne vérifie plus : signalé plutôt que tu.
+            guard depth < 3 else { count += 1; continue }
+            let out = run(["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=dirty"],
+                          in: sub, filters: true, timeout: 20)
+            guard out.succeeded else { count += 1; continue }
+            count += out.stdout.split(separator: "\0").filter { !$0.isEmpty }.count + submoduleChanges(in: sub, depth: depth + 1)
+        }
+        return count
+    }
+
     static func worktrees(of path: String) -> [GitWorktree] {
-        let out = Shell.run(gitPath, ["-C", path, "worktree", "list", "--porcelain"], timeout: 15)
+        let out = run(["worktree", "list", "--porcelain"], in: path, timeout: 15)
         guard out.succeeded else { return [] }
         return parseWorktrees(out.stdout)
     }
@@ -129,9 +206,9 @@ enum GitInspector {
     /// La branche est-elle déjà fusionnée dans la branche principale du dépôt ?
     static func isMerged(branch: String, in repository: String) -> Bool {
         for base in ["main", "master"] {
-            let exists = Shell.run(gitPath, ["-C", repository, "rev-parse", "--verify", "--quiet", base], timeout: 10)
+            let exists = run(["rev-parse", "--verify", "--quiet", base], in: repository, timeout: 10)
             guard exists.succeeded else { continue }
-            let r = Shell.run(gitPath, ["-C", repository, "merge-base", "--is-ancestor", branch, base], timeout: 10)
+            let r = run(["merge-base", "--is-ancestor", branch, base], in: repository, timeout: 10)
             return r.status == 0
         }
         return false

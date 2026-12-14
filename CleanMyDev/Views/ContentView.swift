@@ -22,6 +22,8 @@ struct ContentView: View {
                 case .running: RunningView()
                 case .icloud: ICloudView()
                 case .localAlbums: LocalAlbumsView()
+                case .explorer: ExplorerView()
+                case .intel: IntelView()
                 case .history: HistoryView()
                 }
             }
@@ -95,6 +97,8 @@ struct ContentView: View {
         if model.destination == .localAlbums { return false }
         // Applications supprime directement : le bac n'y sert pas.
         if model.destination == .apps { return false }
+        // Code Intel : sa propre barre, chaque app est remplacée par une copie allégée.
+        if model.destination == .intel { return false }
         return model.phase != .idle || !model.cart.isEmpty || model.isCleaning
     }
 }
@@ -212,9 +216,23 @@ struct SidebarView: View {
             Spacer()
         }
         .tag(SidebarDestination.apps)
+        if IntelSlices.isAppleSilicon {
+            Label {
+                Text("Code Intel")
+            } icon: {
+                Image(systemName: "cpu").foregroundStyle(Theme.accent)
+            }
+            .tag(SidebarDestination.intel)
+        }
         row(.orphans)
         row(.systemJunk)
         row(.largeFiles)
+        Label {
+            Text("Explorateur")
+        } icon: {
+            Image(systemName: "chart.bar.doc.horizontal").foregroundStyle(Theme.accent)
+        }
+        .tag(SidebarDestination.explorer)
         if Preferences.shared.scansICloud {
             HStack {
                 Label {

@@ -61,6 +61,19 @@ enum ScanReport {
                     lines.append("      - \(item.size.formattedBytes) · \(item.safety.label)\(item.method.isActionable ? "" : " · affichage seul") · \(Paths.abbreviate(item.path ?? ""))")
                 }
             }
+            // Le même contenu, complet et lisible par un outil (Claude Code…), avant les captures qui sont lentes.
+            let json = ScanReportJSON.make(items: model.allItems,
+                                           appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "",
+                                           generatedAt: Date(), fullDiskAccess: model.hasFullDiskAccess)
+            do {
+                try ScanReportJSON.encode(json).write(to: URL(fileURLWithPath: directory + "/rapport.json"), options: .atomic)
+            } catch {
+                // Signalé dans rapport.txt et sur la sortie d'erreur : un rapport.json absent n'est jamais muet.
+                let problem = "rapport.json non écrit : " + error.localizedDescription
+                lines.append("")
+                lines.append(problem)
+                FileHandle.standardError.write(Data((problem + "\n").utf8))
+            }
             try? lines.joined(separator: "\n").write(toFile: directory + "/rapport.txt", atomically: true, encoding: .utf8)
 
             // iCloud Drive : liste en lecture seule (aucun déplacement en mode captures), réglage remis ensuite.
@@ -142,5 +155,156 @@ enum ScanReport {
             try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
         }
         window.orderOut(nil)
+    }
+}
+
+/// `rapport.json` du mode `--scan-report` : ce que l'analyse a trouvé, sous une forme stable pour un outil.
+/// Version de schéma : un champ ajouté la garde, un champ retiré, renommé ou dont le sens change l'incrémente.
+/// Seulement des chemins, des tailles et des motifs : jamais le contenu d'un fichier.
+/// Les chemins du dossier personnel commencent par « ~ ». Les catégories suivent l'ordre de l'app,
+/// les éléments vont du plus lourd au plus léger (puis par identifiant), les clés sont triées.
+enum ScanReportJSON {
+    static let schemaVersion = 1
+
+    struct Report: Codable, Equatable {
+        var schemaVersion: Int
+        var app: String
+        var appVersion: String
+        var generatedAt: Date
+        /// Toujours vrai : ce mode n'a rien supprimé.
+        var readOnly: Bool
+        var fullDiskAccess: Bool
+        var totals: Totals
+        var categories: [Category]
+    }
+
+    struct Totals: Codable, Equatable {
+        /// Récupérable hors gros fichiers personnels, comme le total de la vue d'ensemble.
+        var reclaimableBytes: Int64
+        /// Éléments sans risque et sélectionnables.
+        var safeBytes: Int64
+        var itemCount: Int
+    }
+
+    struct Category: Codable, Equatable {
+        var id: String
+        var title: String
+        var totalBytes: Int64
+        var itemCount: Int
+        var items: [Item]
+    }
+
+    struct Item: Codable, Equatable {
+        var id: String
+        var title: String
+        var detail: String
+        var group: String
+        var path: String?
+        var additionalPaths: [String]
+        var sizeBytes: Int64
+        /// `safe`, `review` ou `dangerous`.
+        var risk: String
+        var riskLabel: String
+        /// Motif de protection : l'élément ne peut pas être nettoyé tant qu'il est là.
+        var protectionReason: String?
+        var selectable: Bool
+        /// `trash`, `gitWorktreeRemove`, `command` ou `displayOnly`.
+        var method: String
+        var methodLabel: String
+        /// Remis en place possible depuis l'Historique (Corbeille).
+        var restorable: Bool
+        var lastModified: Date?
+
+        /// Les champs vides sont écrits `null` : la forme du document ne dépend pas des données.
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(id, forKey: .id)
+            try c.encode(title, forKey: .title)
+            try c.encode(detail, forKey: .detail)
+            try c.encode(group, forKey: .group)
+            try c.encode(path, forKey: .path)
+            try c.encode(additionalPaths, forKey: .additionalPaths)
+            try c.encode(sizeBytes, forKey: .sizeBytes)
+            try c.encode(risk, forKey: .risk)
+            try c.encode(riskLabel, forKey: .riskLabel)
+            try c.encode(protectionReason, forKey: .protectionReason)
+            try c.encode(selectable, forKey: .selectable)
+            try c.encode(method, forKey: .method)
+            try c.encode(methodLabel, forKey: .methodLabel)
+            try c.encode(restorable, forKey: .restorable)
+            try c.encode(lastModified, forKey: .lastModified)
+        }
+    }
+
+    static func make(items: [CleanupItem], appVersion: String, generatedAt: Date, fullDiskAccess: Bool,
+                     home: String = Paths.home) -> Report {
+        func abbreviated(_ path: String) -> String { Paths.abbreviate(path, home: home) }
+        // Les identifiants contiennent souvent un chemin (« explorer|/Users/… ») : le dossier personnel y devient ~ aussi.
+        func abbreviatedText(_ text: String) -> String { abbreviateHome(in: text, home: home) }
+        let categories = CleanupCategory.allCases.map { category -> Category in
+            let list = items.filter { $0.category == category }
+                .sorted { $0.size != $1.size ? $0.size > $1.size : $0.id < $1.id }
+            return Category(
+                id: category.rawValue, title: category.title,
+                totalBytes: list.filter(\.method.isActionable).reduce(0) { $0 + $1.size }, itemCount: list.count,
+                items: list.map { item in
+                    Item(id: abbreviatedText(item.id), title: abbreviatedText(item.title), detail: abbreviatedText(item.detail),
+                         group: abbreviatedText(item.group),
+                         path: item.path.map(abbreviated), additionalPaths: item.additionalPaths.map(abbreviated),
+                         sizeBytes: item.size, risk: item.safety.rawValue, riskLabel: item.safety.label,
+                         protectionReason: item.protectedReason.map(abbreviatedText), selectable: item.isSelectable,
+                         method: methodID(item.method), methodLabel: abbreviatedText(item.method.label),
+                         restorable: item.method.isRestorable, lastModified: item.lastModified)
+                })
+        }
+        let totals = Totals(
+            reclaimableBytes: categories.filter { $0.id != CleanupCategory.largeFiles.rawValue }.reduce(0) { $0 + $1.totalBytes },
+            safeBytes: items.filter(\.isPreselected).reduce(0) { $0 + $1.size },
+            itemCount: items.count)
+        return Report(schemaVersion: schemaVersion, app: "CleanMyDev", appVersion: appVersion, generatedAt: generatedAt,
+                      readOnly: true, fullDiskAccess: fullDiskAccess, totals: totals, categories: categories)
+    }
+
+    static func methodID(_ method: CleanupMethod) -> String {
+        switch method {
+        case .trash: "trash"
+        case .gitWorktreeRemove: "gitWorktreeRemove"
+        case .command: "command"
+        case .displayOnly: "displayOnly"
+        }
+    }
+
+    /// Chaque mention du dossier personnel remplacée par ~ : chemin (« /Users/ana/… ») ou nom encodé par tiret
+    /// (« -Users-ana-… », dossiers de projets de Claude Code). Jamais au milieu d'un mot : « /Users/anabelle » reste.
+    static func abbreviateHome(in text: String, home: String) -> String {
+        guard !home.isEmpty, home != "/" else { return text }
+        let dashed = home.replacingOccurrences(of: "/", with: "-")
+        return replace(dashed, in: replace(home, in: text, before: "", after: "/"), before: "/", after: "-")
+    }
+
+    /// Remplace `needle` par ~ quand il commence le texte ou suit un séparateur (ou l'un de `before`), et se termine
+    /// en fin de texte, devant un séparateur ou devant l'un de `after`.
+    private static func replace(_ needle: String, in text: String, before: String, after: String) -> String {
+        let separators = Set(" \t\n\u{00A0}\u{202F}\"'«»“”‘’()[]{}<>|:;,=")
+        let preceding = separators.union(before)
+        let following = separators.union(after)
+        var result = ""
+        var rest = Substring(text)
+        while let range = rest.range(of: needle) {
+            result += rest[..<range.lowerBound]
+            let next = rest[range.upperBound...].first
+            let isWhole = (result.last.map(preceding.contains) ?? true) && (next.map(following.contains) ?? true)
+            result += isWhole ? "~" : String(rest[range])
+            rest = rest[range.upperBound...]
+        }
+        return result + rest
+    }
+
+    /// Erreur d'encodage remontée telle quelle : l'appelant la signale.
+    static func encode(_ report: Report) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(report)
     }
 }

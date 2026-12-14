@@ -52,6 +52,17 @@ xcodegen generate && xcodebuild -project CleanMyDev.xcodeproj -scheme CleanMyDev
 
 </details>
 
+<details>
+<summary>Rapport d'analyse en JSON (pour Claude Code)</summary>
+
+```bash
+/Applications/CleanMyDev.app/Contents/MacOS/CleanMyDev --scan-report ~/Desktop/rapport-cleanmydev
+```
+
+Lance une analyse en **lecture seule** (rien n'est nettoyé), écrit `rapport.txt`, `rapport.json` et des captures de l'interface, puis quitte. `rapport.json` suit un schéma versionné (`schemaVersion`, actuellement 1) : `totals`, puis `categories[]`, chacune avec ses `items[]` (`path` en `~/…`, `sizeBytes`, `risk` : `safe` · `review` · `dangerous`, `protectionReason`, `method`, `restorable`). Seulement des chemins, des tailles et des motifs, jamais le contenu d'un fichier.
+
+</details>
+
 ---
 
 <p align="center">by Ligrade</p>

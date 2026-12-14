@@ -13,7 +13,7 @@ enum Shell {
 
     /// Exécute `executable` avec `arguments`. Coupe au bout de `timeout` secondes.
     static func run(_ executable: String, _ arguments: [String], currentDirectory: String? = nil,
-                    timeout: TimeInterval = 30) -> Output {
+                    environment: [String: String] = [:], timeout: TimeInterval = 30) -> Output {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
@@ -23,6 +23,12 @@ enum Shell {
         env["GIT_OPTIONAL_LOCKS"] = "0" // ne pas créer de verrou index.lock pendant une lecture
         env["LC_ALL"] = "C"
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        if (executable as NSString).lastPathComponent == "git" {
+            // Clone partiel : aucun téléchargement paresseux, aucun protocole (ni transport externe lancé par git).
+            env["GIT_NO_LAZY_FETCH"] = "1"
+            env["GIT_ALLOW_PROTOCOL"] = ""
+        }
+        env.merge(environment) { _, new in new }
         process.environment = env
 
         let outPipe = Pipe()

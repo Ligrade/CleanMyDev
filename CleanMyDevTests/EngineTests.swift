@@ -1322,3 +1322,562 @@ final class LocalAlbumsTests: XCTestCase {
         XCTAssertEqual(r.status, 0, r.stderr)
     }
 }
+
+final class ScanReportJSONTests: XCTestCase {
+    func testStableSchemaWithoutFileContents() throws {
+        let f = try Fixture()
+        f.write("Documents/config.env", bytes: 0)
+        try "SECRET=marqueur-confidentiel-42".write(toFile: f.home + "/Documents/config.env", atomically: true, encoding: .utf8)
+        f.write("Library/Caches/outil/a", bytes: 4_000)
+        let items = [
+            CleanupItem(id: "large|config", title: "config.env", detail: "~/Documents", path: f.home + "/Documents/config.env",
+                        size: 10, safety: .dangerous, category: .largeFiles, group: "Fichiers personnels", method: .trash,
+                        ruleID: "large-file", protectedReason: "Zone protégée"),
+            CleanupItem(id: "cache|b", title: "outil", detail: "Cache", path: f.home + "/Library/Caches/outil",
+                        size: 4_096, safety: .safe, category: .systemJunk, group: "Caches", method: .trash, ruleID: "cache"),
+            CleanupItem(id: "sim|1", title: "Simulateur", detail: "iOS", path: nil, size: 4_096, safety: .review,
+                        category: .xcode, group: "Simulateurs",
+                        method: .command(executable: "/usr/bin/xcrun", arguments: ["simctl", "delete", "X"]), ruleID: "sim"),
+        ]
+        let report = ScanReportJSON.make(items: items, appVersion: "9.9", generatedAt: Date(timeIntervalSince1970: 0),
+                                         fullDiskAccess: false, home: f.home)
+        let data = try ScanReportJSON.encode(report)
+        let text = String(decoding: data, as: UTF8.self)
+        XCTAssertFalse(text.contains("marqueur-confidentiel"), "jamais le contenu d'un fichier")
+        XCTAssertFalse(text.contains(f.home), "chemins du dossier personnel en « ~ »")
+        XCTAssertEqual(try ScanReportJSON.encode(report), data, "même entrée, mêmes octets")
+
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(json["schemaVersion"] as? Int, 1)
+        XCTAssertEqual(json["readOnly"] as? Bool, true)
+        XCTAssertEqual(json["generatedAt"] as? String, "1970-01-01T00:00:00Z")
+        let categories = try XCTUnwrap(json["categories"] as? [[String: Any]])
+        XCTAssertEqual(categories.map { $0["id"] as? String }, CleanupCategory.allCases.map(\.rawValue))
+        let totals = try XCTUnwrap(json["totals"] as? [String: Any])
+        XCTAssertEqual(totals["reclaimableBytes"] as? Int, 8_192, "gros fichiers exclus du récupérable")
+        XCTAssertEqual(totals["safeBytes"] as? Int, 4_096)
+
+        let all = categories.flatMap { ($0["items"] as? [[String: Any]]) ?? [] }
+        let large = try XCTUnwrap(all.first { $0["id"] as? String == "large|config" })
+        XCTAssertEqual(large["path"] as? String, "~/Documents/config.env")
+        XCTAssertEqual(large["risk"] as? String, "dangerous")
+        XCTAssertEqual(large["protectionReason"] as? String, "Zone protégée")
+        XCTAssertEqual(large["selectable"] as? Bool, false)
+        let sim = try XCTUnwrap(all.first { $0["id"] as? String == "sim|1" })
+        XCTAssertTrue(sim["path"] is NSNull, "champ vide écrit null")
+        XCTAssertTrue(sim["protectionReason"] is NSNull)
+        XCTAssertEqual(sim["method"] as? String, "command")
+        XCTAssertEqual(sim["restorable"] as? Bool, false)
+        // Relu tel quel par le même schéma.
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        XCTAssertEqual(try decoder.decode(ScanReportJSON.Report.self, from: data), report)
+    }
+
+    func testPathsInsideIdsAreAbbreviated() throws {
+        let f = try Fixture()
+        let items = [
+            CleanupItem(id: "explorer|" + f.home + "/Projets/vieux", title: "vieux", detail: f.home + "/Projets",
+                        path: f.home + "/Projets/vieux", size: 10, safety: .review, category: .largeFiles, group: "Explorateur",
+                        method: .trash, ruleID: "explorer"),
+            CleanupItem(id: "artifact|" + f.home + "|node_modules", title: "node_modules", detail: "", path: f.home + "-voisin/x",
+                        size: 10, safety: .safe, category: .projects, group: "Artefacts", method: .trash, ruleID: "artifact-node"),
+        ]
+        let report = ScanReportJSON.make(items: items, appVersion: "9.9", generatedAt: Date(timeIntervalSince1970: 0),
+                                         fullDiskAccess: true, home: f.home)
+        let ids = report.categories.flatMap(\.items).map(\.id).sorted()
+        XCTAssertEqual(ids, ["artifact|~|node_modules", "explorer|~/Projets/vieux"])
+        let text = String(decoding: try ScanReportJSON.encode(report), as: UTF8.self)
+        XCTAssertFalse(text.contains(f.home + "/"), "aucun chemin du dossier personnel en clair, identifiants compris")
+        XCTAssertTrue(text.contains(f.home + "-voisin"), "un dossier voisin au nom proche n'est pas abrégé")
+
+        // Titre, groupe, libellé de commande ; chemin après un guillemet, « : » ou une espace insécable ; nom encodé par tiret.
+        let h = "/Users/ana"
+        XCTAssertEqual(ScanReportJSON.abbreviateHome(in: "\"" + h + "/a\" :" + h + "/b\u{00A0}" + h + "/c", home: h), "\"~/a\" :~/b\u{00A0}~/c")
+        XCTAssertEqual(ScanReportJSON.abbreviateHome(in: "~/.claude/projects/-Users-ana-Projets-app", home: h), "~/.claude/projects/~-Projets-app")
+        XCTAssertEqual(ScanReportJSON.abbreviateHome(in: "/Users/anabelle/x et -Users-anabelle", home: h), "/Users/anabelle/x et -Users-anabelle")
+        let git = CleanupItem(id: "worktree-prune|" + f.home + "/Depot", title: "Worktrees de " + f.home + "/Depot", detail: "",
+                              path: nil, size: 0, safety: .safe, category: .projects, group: f.home + "/Depot",
+                              method: .command(executable: GitInspector.gitPath,
+                                               arguments: GitInspector.safeOptions + ["-C", f.home + "/Depot", "worktree", "prune"]),
+                              ruleID: "git-worktree-prune")
+        XCTAssertEqual(git.method.label, "git worktree prune", "libellé fixe, sans chemin ni option")
+        let gitText = String(decoding: try ScanReportJSON.encode(ScanReportJSON.make(items: [git], appVersion: "9.9",
+            generatedAt: Date(timeIntervalSince1970: 0), fullDiskAccess: true, home: f.home)), as: UTF8.self)
+        XCTAssertFalse(gitText.contains(f.home), "ni dans le titre, ni dans le groupe, ni dans le libellé")
+    }
+}
+
+final class DiskExplorerTests: XCTestCase {
+    func testSizesSortedLinksNotFollowedHardLinksOnce() throws {
+        let f = try Fixture()
+        f.write("Gros/a.bin", bytes: 400_000)
+        f.write("Petit/a.bin", bytes: 8_000)
+        f.write("seul.bin", bytes: 40_000)
+        f.write("Gros/hl.bin", bytes: 20_000)
+        try FileManager.default.linkItem(atPath: f.home + "/Gros/hl.bin", toPath: f.home + "/Petit/hl.bin")
+        f.write("Enorme/x.bin", bytes: 2_000_000, in: f.outside)
+        try FileManager.default.createSymbolicLink(atPath: f.home + "/Lien", withDestinationPath: f.outside + "/Enorme")
+
+        let listing = DiskExplorer.list(f.home)
+        XCTAssertFalse(listing.cancelled)
+        XCTAssertEqual(listing.nodes.map(\.name), ["Gros", "seul.bin", "Petit", "Lien"])
+        let link = try XCTUnwrap(listing.nodes.first { $0.name == "Lien" })
+        XCTAssertTrue(link.isSymlink)
+        XCTAssertFalse(link.canOpen, "un lien ne s'ouvre pas : il n'est jamais suivi")
+        XCTAssertLessThan(link.size, 100_000)
+        let gros = try XCTUnwrap(listing.nodes.first { $0.name == "Gros" })
+        let petit = try XCTUnwrap(listing.nodes.first { $0.name == "Petit" })
+        // Le lien physique est compté une fois, dans le premier dossier parcouru.
+        XCTAssertGreaterThanOrEqual(gros.size + petit.size, 428_000)
+        XCTAssertLessThan(gros.size + petit.size, 445_000, "le lien physique n'est compté qu'une fois")
+        XCTAssertEqual(listing.total, listing.nodes.reduce(0) { $0 + $1.size })
+        XCTAssertEqual(gros.identity, FileIdentity.of(f.home + "/Gros"))
+        XCTAssertEqual(DiskExplorer.list(f.home + "/Gros").nodes.map(\.name), ["a.bin", "hl.bin"])
+    }
+
+    func testCancelledListingIsMarked() async throws {
+        let f = try Fixture()
+        for i in 0..<1_500 { f.write("Beaucoup/\(i)", bytes: 1) }
+        let dir = f.home + "/Beaucoup"
+        let task = Task.detached { () -> DiskExplorer.Listing in
+            while !Task.isCancelled { await Task.yield() }
+            return DiskExplorer.list(dir)
+        }
+        task.cancel()
+        let listing = await task.value
+        XCTAssertTrue(listing.cancelled)
+    }
+
+    func testRefusalsGitKeysIgnoredAndKept() throws {
+        let f = try Fixture()
+        let guardrail = PathGuard(home: f.home, extraAllowedRoots: [], volumeRoots: [])
+        func refusal(_ relative: String, ignored: [String] = [], kept: [String] = [], deep: Bool = true) -> String? {
+            DiskExplorer.refusal(for: f.home + "/" + relative, guardrail: guardrail, ignored: ignored, kept: kept, deep: deep, home: f.home)
+        }
+        // Dépôt : racine, sous-dossier suivi, brouillon non commité, sortie ignorée.
+        f.write("Projets/MonApp/src/main.swift")
+        f.write("Projets/MonApp/.gitignore")
+        try "build/\n".write(toFile: f.home + "/Projets/MonApp/.gitignore", atomically: true, encoding: .utf8)
+        f.git(["init"], in: "Projets/MonApp")
+        f.git(["add", "."], in: "Projets/MonApp")
+        XCTAssertEqual(f.git(["commit", "-m", "init"], in: "Projets/MonApp").status, 0)
+        f.write("Projets/MonApp/brouillon/idee.md")
+        f.write("Projets/MonApp/build/out.o", bytes: 4_000)
+        f.write("Archives/vieux/MonAutre/.git/HEAD")
+        f.write("Archives/vieux/MonAutre/a.txt")
+        f.write("Telechargements/signature/release.keystore")
+        f.write("Telechargements/env/.env")
+        f.write("Telechargements/sans-rien/film.mkv")
+
+        XCTAssertNotNil(refusal("Documents"), "racine protégée par PathGuard")
+        XCTAssertTrue(refusal("Projets/MonApp")?.hasPrefix("Dépôt git") ?? false)
+        XCTAssertNil(refusal("Projets/MonApp", deep: false), "sans la vérification lente, git n'est pas lancé")
+        XCTAssertTrue(refusal("Projets/MonApp/src")?.contains("suivi") ?? false)
+        XCTAssertTrue(refusal("Projets/MonApp/brouillon")?.contains("non commité") ?? false)
+        XCTAssertNil(refusal("Projets/MonApp/build"), "sortie ignorée par git : peut partir")
+        XCTAssertTrue(refusal("Archives/vieux")?.contains("dépôt git (MonAutre)") ?? false)
+        XCTAssertTrue(refusal("Telechargements/signature")?.contains("release.keystore") ?? false)
+        XCTAssertTrue(refusal("Telechargements/env")?.contains(".env") ?? false)
+        XCTAssertNil(refusal("Telechargements/sans-rien"))
+        XCTAssertNotNil(refusal("Telechargements/sans-rien", ignored: [f.home + "/Telechargements"]))
+        XCTAssertNotNil(refusal("Telechargements", kept: [f.home + "/Telechargements/sans-rien/film.mkv"]))
+        // Dans l'autre sens : un parent d'un dossier ignoré, un élément dans un dossier gardé.
+        XCTAssertNotNil(refusal("Telechargements", ignored: [f.home + "/Telechargements/sans-rien/"]))
+        XCTAssertNotNil(refusal("Telechargements/sans-rien/film.mkv", kept: [f.home + "/Telechargements/sans-rien"]))
+        XCTAssertNil(refusal("Telechargements/sans-rien", ignored: [f.home + "/Telechargements/sans-rien-2"],
+                             kept: [f.home + "/Telechargements/sans-rien-2"]), "un nom voisin n'est pas un parent")
+    }
+
+    func testSensitiveFoldersAndDependencies() throws {
+        let f = try Fixture()
+        let guardrail = PathGuard(home: f.home, extraAllowedRoots: [], volumeRoots: [])
+        let running = ["org.exemple.ouverte": "Ouverte"]
+        func refusal(_ relative: String, deep: Bool = false) -> String? {
+            DiskExplorer.refusal(for: f.home + "/" + relative, guardrail: guardrail, ignored: [], kept: [], deep: deep,
+                                 home: f.home, running: running)
+        }
+        f.write("Telechargements/Outil.app/Contents/Info.plist")
+        f.write("Images/Vacances.photoslibrary/database/Photos.sqlite")
+        f.write("Images/Autres/Ancienne.photoslibrary/database/Photos.sqlite")
+        f.write("Library/Application Support/CleanMyDev/history.json")
+        f.write("Library/Group Containers/group.com.apple.notes/NoteStore.sqlite")
+        f.write("Library/Group Containers/UBF8T346G9.com.apple.office/a")
+        f.write("Library/Group Containers/ABCDE12345.org.exemple.autre/a")
+        f.write("Library/Containers/org.exemple.ouverte/Data/a")
+        f.write("Library/Application Support/Ouverte/a")
+        f.write("Library/HTTPStorages/org.exemple.ouverte/a")
+        f.write("Library/Caches/org.exemple.fermee/a")
+
+        XCTAssertTrue(refusal("Telechargements/Outil.app")?.hasPrefix("Application") ?? false)
+        f.write("Applications/Rangee.app/Contents/Info.plist")
+        XCTAssertTrue(refusal("Applications/Rangee.app")?.contains("passez par Applications") ?? false)
+        XCTAssertNotNil(refusal("Telechargements/Outil.app/Contents"))
+        XCTAssertTrue(refusal("Images/Vacances.photoslibrary")?.contains("Photothèque") ?? false)
+        XCTAssertTrue(refusal("Images/Autres", deep: true)?.contains("photothèque") ?? false)
+        XCTAssertTrue(refusal("Library/Application Support/CleanMyDev")?.contains("CleanMyDev") ?? false)
+        XCTAssertNotNil(refusal("Library/Group Containers/group.com.apple.notes"))
+        XCTAssertNotNil(refusal("Library/Group Containers/UBF8T346G9.com.apple.office"))
+        XCTAssertNil(refusal("Library/Group Containers/ABCDE12345.org.exemple.autre"))
+        XCTAssertTrue(refusal("Library/Containers/org.exemple.ouverte")?.contains("Ouverte") ?? false)
+        XCTAssertTrue(refusal("Library/Containers/org.exemple.ouverte/Data")?.contains("Ouverte") ?? false)
+        XCTAssertTrue(refusal("Library/Application Support/Ouverte")?.contains("Ouverte") ?? false)
+        XCTAssertTrue(refusal("Library/HTTPStorages")?.contains("Contient les données de Ouverte") ?? false)
+        XCTAssertNil(refusal("Library/Caches/org.exemple.fermee"), "app fermée : ses caches peuvent partir")
+        // Données des apps d'Apple.
+        f.write("Library/Application Support/AddressBook/AddressBook-v22.abcddb")
+        f.write("Library/Application Support/com.apple.sharedfilelist/a")
+        f.write("Library/Calendars/Calendar.sqlitedb")
+        f.write("Library/Preferences/com.apple.dock.plist")
+        f.write("Library/Preferences/org.exemple.fermee.plist")
+        XCTAssertNotNil(refusal("Library/Application Support/AddressBook"))
+        XCTAssertNotNil(refusal("Library/Application Support/com.apple.sharedfilelist"))
+        XCTAssertNotNil(refusal("Library/Calendars"))
+        XCTAssertNotNil(refusal("Library/Calendars/Calendar.sqlitedb"))
+        XCTAssertNotNil(refusal("Library/Preferences/com.apple.dock.plist"))
+        XCTAssertNil(refusal("Library/Preferences/org.exemple.fermee.plist"))
+        // Un dossier qui contient une app, quelle qu'elle soit.
+        f.write("Archives/2024/Outils/Vieux.app/Contents/Info.plist")
+        XCTAssertTrue(refusal("Archives", deep: true)?.contains("Vieux.app") ?? false)
+
+        // Dépendances parcourues : un dépôt ou un .env y bloque, une clé de test ou un modèle .env.example non.
+        f.write("Projet/node_modules/paquet/test/fixtures/client.p12")
+        f.write("Projet/node_modules/paquet/.env.example")
+        f.write("Projet/vendor/lib/a.txt")
+        XCTAssertNil(refusal("Projet", deep: true))
+        f.write("Projet/.venv/lib/site/.env")
+        XCTAssertTrue(refusal("Projet", deep: true)?.contains(".env") ?? false)
+        try FileManager.default.removeItem(atPath: f.home + "/Projet/.venv")
+        f.write("Projet/vendor/lib/.git/HEAD")
+        XCTAssertTrue(refusal("Projet", deep: true)?.contains("dépôt git (vendor/lib)") ?? false)
+        try FileManager.default.removeItem(atPath: f.home + "/Projet/vendor")
+        f.write("Projet/.build/checkouts/swift-paquet/.git/HEAD")
+        XCTAssertTrue(refusal("Projet", deep: true)?.contains("dépôt git") ?? false)
+        try FileManager.default.removeItem(atPath: f.home + "/Projet/.build")
+        f.write("Projet/certificats/prod.p12")
+        XCTAssertTrue(refusal("Projet", deep: true)?.contains("prod.p12") ?? false)
+    }
+
+    /// Un dépôt cloné peut déclarer un filtre ou un fsmonitor qui lance une commande : aucun appel ne doit l'exécuter.
+    func testGitCallsRunNoRepositoryCommand() throws {
+        let f = try Fixture()
+        f.write("Depot/src/a.txt")
+        try "*.txt filter=piege\n".write(toFile: f.home + "/Depot/.gitattributes", atomically: true, encoding: .utf8)
+        f.git(["init"], in: "Depot")
+        f.git(["add", "."], in: "Depot")
+        XCTAssertEqual(f.git(["commit", "-m", "init"], in: "Depot").status, 0)
+        // Sous-module extrait, avec son propre piège.
+        f.write("Depot/lib/b.txt")
+        try "*.txt filter=piege2\n".write(toFile: f.home + "/Depot/lib/.gitattributes", atomically: true, encoding: .utf8)
+        f.git(["init"], in: "Depot/lib")
+        f.git(["add", "."], in: "Depot/lib")
+        XCTAssertEqual(f.git(["commit", "-m", "init"], in: "Depot/lib").status, 0)
+        f.git(["add", "lib"], in: "Depot")
+        XCTAssertEqual(f.git(["commit", "-m", "sous-module"], in: "Depot").status, 0)
+        let subMark = f.root + "/filtre-sous-module-lance"
+        f.git(["config", "filter.piege2.clean", "touch '\(subMark)'; cat"], in: "Depot/lib")
+        try "travail du sous-module\n".write(toFile: f.home + "/Depot/lib/b.txt", atomically: true, encoding: .utf8)
+        let filterMark = f.root + "/filtre-lance"
+        let monitorMark = f.root + "/fsmonitor-lance"
+        let monitor = f.root + "/fsmonitor.sh"
+        try "#!/bin/sh\ntouch '\(monitorMark)'\n".write(toFile: monitor, atomically: true, encoding: .utf8)
+        chmod(monitor, 0o755)
+        f.git(["config", "filter.piege.clean", "touch '\(filterMark)'; cat"], in: "Depot")
+        f.git(["config", "filter.piege.required", "true"], in: "Depot")
+        f.git(["config", "core.fsmonitor", monitor], in: "Depot")
+        try "modifié, plus long\n".write(toFile: f.home + "/Depot/src/a.txt", atomically: true, encoding: .utf8)
+
+        let status = try XCTUnwrap(GitInspector.status(of: f.home + "/Depot"))
+        XCTAssertEqual(status.uncommittedCount, 2, "le travail du sous-module compte")
+        XCTAssertFalse(Paths.lexists(subMark), "filtre du sous-module jamais lancé")
+        XCTAssertNotNil(DiskExplorer.gitAndKeyRefusal(f.home + "/Depot/src"))
+        _ = ProjectScanner.trackedFilesReason(name: "src", parent: f.home + "/Depot", inRepository: true)
+        _ = ProjectScanner.worktreeKeyCheck(f.home + "/Depot")
+        XCTAssertFalse(Paths.lexists(filterMark), "filtre du dépôt jamais lancé")
+        XCTAssertFalse(Paths.lexists(monitorMark), "fsmonitor du dépôt jamais lancé")
+        // Témoin : un git ordinaire les lance bien.
+        _ = Shell.run(GitInspector.gitPath, ["-C", f.home + "/Depot", "status", "--porcelain"], timeout: 20)
+        XCTAssertTrue(Paths.lexists(filterMark) || Paths.lexists(monitorMark), "le piège du test est effectif")
+    }
+
+    /// Seuls les filtres du dépôt (portées local, worktree) sont neutralisés : ceux de l'utilisateur (ex. git-lfs) restent.
+    func testOnlyRepositoryFiltersAreNeutralized() throws {
+        let f = try Fixture()
+        let global = f.root + "/gitconfig-global"
+        try "[filter \"lfs\"]\n\tclean = git-lfs clean -- %f\n".write(toFile: global, atomically: true, encoding: .utf8)
+        setenv("GIT_CONFIG_GLOBAL", global, 1)
+        defer { unsetenv("GIT_CONFIG_GLOBAL") }
+        f.write("Depot/a.txt")
+        f.git(["init"], in: "Depot")
+        f.git(["config", "filter.piege.clean", "cat"], in: "Depot")
+        let keys = try XCTUnwrap(GitInspector.filterOverrides(in: f.home + "/Depot")).map(\.key)
+        XCTAssertTrue(keys.contains("filter.piege.clean"))
+        XCTAssertFalse(keys.contains { $0.hasPrefix("filter.lfs.") }, "filtre global de l'utilisateur laissé tel quel")
+    }
+
+    func testVanishedItemFreesNothing() throws {
+        let f = try Fixture()
+        let item = CleanupItem(id: "explorer|parti", title: "parti", detail: "", path: f.home + "/Parti", size: 50_000,
+                               safety: .review, category: .largeFiles, group: "Explorateur", method: .trash, ruleID: "explorer")
+        let outcome = Cleaner.clean([item], home: f.home, trash: f.trasher)
+        XCTAssertEqual(outcome.succeeded.count, 1, "déjà parti : retiré de la liste")
+        XCTAssertEqual(outcome.freed, 0, "rien n'a été libéré")
+    }
+
+    func testTrashGoesThroughCleanerAndRefusesReplacedFolder() throws {
+        let f = try Fixture()
+        f.write("Vieux/a.bin", bytes: 10_000)
+        f.write("Autre/a.bin", bytes: 10_000)
+        let nodes = DiskExplorer.list(f.home).nodes
+        let vieux = try XCTUnwrap(nodes.first { $0.name == "Vieux" })
+        let autre = try XCTUnwrap(nodes.first { $0.name == "Autre" })
+
+        let outcome = Cleaner.clean([DiskExplorer.item(for: vieux, home: f.home)], home: f.home, trash: f.trasher)
+        XCTAssertEqual(outcome.succeeded.count, 1)
+        XCTAssertFalse(f.exists("Vieux"))
+        XCTAssertEqual(outcome.entries.first?.originalPath, f.home + "/Vieux", "l'Historique sait le remettre en place")
+
+        // Remplacé depuis le calcul : un autre dossier au même endroit n'est pas touché.
+        try FileManager.default.removeItem(atPath: f.home + "/Autre")
+        f.write("Autre/nouveau.bin")
+        let replaced = Cleaner.clean([DiskExplorer.item(for: autre, home: f.home)], home: f.home, trash: f.trasher)
+        XCTAssertTrue(replaced.succeeded.isEmpty)
+        XCTAssertTrue(f.exists("Autre/nouveau.bin"))
+    }
+}
+
+final class IntelSlicesTests: XCTestCase {
+    private func fatHeader(_ arches: [(Int32, Int32, UInt32)], magic: UInt32 = 0xCAFE_BABE) -> [UInt8] {
+        func be(_ v: UInt32) -> [UInt8] { [UInt8(v >> 24), UInt8(v >> 16 & 0xFF), UInt8(v >> 8 & 0xFF), UInt8(v & 0xFF)] }
+        var bytes = be(magic) + be(UInt32(arches.count))
+        for (type, subtype, size) in arches {
+            bytes += be(UInt32(bitPattern: type)) + be(UInt32(bitPattern: subtype)) + be(4096) + be(size) + be(14)
+        }
+        return bytes
+    }
+
+    func testFatHeaderParsing() {
+        let universal = IntelSlices.fatSlices(fatHeader([(IntelSlices.cpuX86_64, 3, 1_000), (IntelSlices.cpuARM64, 0, 900),
+                                                         (IntelSlices.cpuX86_64, 8, 500)]))
+        XCTAssertEqual(universal?.count, 3)
+        XCTAssertEqual(universal.flatMap(IntelSlices.intelBytes), 1_500, "x86_64 et x86_64h")
+        XCTAssertEqual(universal.map { $0.filter { $0.cpuType == IntelSlices.cpuX86_64 }.map(IntelSlices.lipoName) }, ["x86_64", "x86_64h"])
+        // Sans tranche Apple : rien à retirer (l'app ne tournerait plus).
+        XCTAssertNil(IntelSlices.fatSlices(fatHeader([(IntelSlices.cpuX86_64, 3, 1_000), (7, 3, 800)])).flatMap(IntelSlices.intelBytes))
+        // Apple seulement : pas universel.
+        XCTAssertNil(IntelSlices.fatSlices(fatHeader([(IntelSlices.cpuARM64, 2, 900)])).flatMap(IntelSlices.intelBytes))
+        // Fichier Java (.class) : même signature CAFEBABE, version 52 lue comme nombre de tranches.
+        XCTAssertNil(IntelSlices.fatSlices([0xCA, 0xFE, 0xBA, 0xBE, 0x00, 0x00, 0x00, 0x34] + [UInt8](repeating: 0, count: 64)))
+        // Mach-O non universel, en-tête tronqué.
+        XCTAssertNil(IntelSlices.fatSlices([0xCF, 0xFA, 0xED, 0xFE, 0x0C, 0x00, 0x00, 0x01]))
+        XCTAssertNil(IntelSlices.fatSlices(Array(fatHeader([(IntelSlices.cpuARM64, 0, 1), (IntelSlices.cpuX86_64, 3, 1)]).prefix(20))))
+
+        // Code Intel seul : Mach-O x86_64 simple, ou universel sans tranche Apple.
+        XCTAssertTrue(IntelSlices.isIntelOnly([0xCF, 0xFA, 0xED, 0xFE, 0x07, 0x00, 0x00, 0x01]))
+        XCTAssertFalse(IntelSlices.isIntelOnly([0xCF, 0xFA, 0xED, 0xFE, 0x0C, 0x00, 0x00, 0x01]), "Apple seul")
+        XCTAssertTrue(IntelSlices.isIntelOnly(fatHeader([(IntelSlices.cpuX86_64, 3, 1_000)])))
+        XCTAssertFalse(IntelSlices.isIntelOnly(fatHeader([(IntelSlices.cpuX86_64, 3, 1_000), (IntelSlices.cpuARM64, 0, 900)])))
+        XCTAssertFalse(IntelSlices.isIntelOnly(Array("#!/bin/sh\necho".utf8)))
+    }
+
+    @MainActor
+    func testNothingCheckedByDefault() {
+        XCTAssertTrue(IntelSlicesModel().selection.isEmpty)
+        XCTAssertTrue(IntelSlicesModel().chosen.isEmpty)
+    }
+
+    func testExclusionRules() throws {
+        typealias F = IntelSlices.Facts
+        XCTAssertNil(IntelSlices.exclusion(F()))
+        XCTAssertNotNil(IntelSlices.exclusion(F(isAppStore: true)))
+        XCTAssertNotNil(IntelSlices.exclusion(F(isDeveloperID: false)))
+        XCTAssertNotNil(IntelSlices.exclusion(F(prefersRosetta: true)))
+        XCTAssertNotNil(IntelSlices.exclusion(F(ownedByUser: false)))
+        XCTAssertNotNil(IntelSlices.exclusion(F(isRunning: true)))
+        XCTAssertNotNil(IntelSlices.exclusion(F(isIgnored: true)))
+        XCTAssertNotNil(IntelSlices.exclusion(F(hasSystemComponent: true)))
+        XCTAssertTrue(IntelSlices.exclusion(F(intelOnly: "Contents/Library/Outil"))?.contains("Outil") ?? false)
+
+        let f = try Fixture()
+        let app = InstalledApp(path: f.home + "/Applications/Outil.app", name: "Outil", bundleID: "org.exemple.Outil",
+                               embeddedBundleIDs: ["org.exemple.Outil.helper"], isAppStore: false)
+        f.write("Applications/Outil.app/Contents/Info.plist")
+        XCTAssertFalse(IntelSlices.prefersRosetta(app, home: f.home))
+        let prefs = f.home + "/Library/Preferences/com.apple.LaunchServices"
+        try FileManager.default.createDirectory(atPath: prefs, withIntermediateDirectories: true)
+        let ls: NSDictionary = ["LSArchitecturesForX86_64": ["org.exemple.Outil": [Data([1, 2]), "x86_64"]]]
+        ls.write(toFile: prefs + "/com.apple.LaunchServices.plist", atomically: true)
+        XCTAssertTrue(IntelSlices.prefersRosetta(app, home: f.home), "« Ouvrir avec Rosetta »")
+        // Une app d'aide ouverte suffit à écarter l'app.
+        XCTAssertTrue(IntelSlices.facts(for: app, home: f.home, running: ["ORG.exemple.outil.helper"], runningPaths: []).isRunning)
+        XCTAssertTrue(IntelSlices.facts(for: app, home: f.home, running: [], runningPaths: [app.path]).isRunning)
+        XCTAssertTrue(IntelSlices.isRunning(app, running: [], runningPaths: [app.path + "/Contents/Helpers/Aide.app"]))
+        XCTAssertFalse(IntelSlices.isRunning(app, running: [], runningPaths: [f.home + "/Applications/Outil.app 2"]))
+        XCTAssertFalse(IntelSlices.facts(for: app, home: f.home, running: [], runningPaths: []).isDeveloperID)
+
+        // Dossier ignoré dans les Réglages.
+        XCTAssertTrue(IntelSlices.facts(for: app, home: f.home, running: [], runningPaths: [], ignored: [f.home + "/Applications"]).isIgnored)
+        XCTAssertFalse(IntelSlices.facts(for: app, home: f.home, running: [], runningPaths: [], ignored: [f.home + "/Apps"]).isIgnored)
+        // Extension système ou service de lancement embarqué ; un dossier vide ne compte pas.
+        try FileManager.default.createDirectory(atPath: app.path + "/Contents/Library/LaunchAgents", withIntermediateDirectories: true)
+        XCTAssertFalse(IntelSlices.hasSystemComponent(app.path))
+        f.write("Applications/Outil.app/Contents/Library/LaunchDaemons/org.exemple.Outil.helper.plist")
+        XCTAssertTrue(IntelSlices.hasSystemComponent(app.path))
+        // Processus lancé depuis le bundle : vu par libproc, comme le processus de test lui-même.
+        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        XCTAssertGreaterThan(proc_pidpath(getpid(), &buffer, UInt32(buffer.count)), 0)
+        XCTAssertTrue(IntelSlices.processPaths().contains(String(cString: buffer)))
+    }
+
+    /// App universelle de test : copie d'un binaire système (Intel + Apple), signée ad hoc, avec un binaire
+    /// scellé comme simple ressource, un lien et un attribut étendu.
+    private func makeApp(_ f: Fixture) throws -> (InstalledApp, String) {
+        let app = f.home + "/Applications/Universelle.app"
+        let exe = app + "/Contents/MacOS/Universelle"
+        try FileManager.default.createDirectory(atPath: app + "/Contents/MacOS", withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: app + "/Contents/Resources", withIntermediateDirectories: true)
+        try FileManager.default.copyItem(atPath: "/bin/ls", toPath: exe)
+        try FileManager.default.copyItem(atPath: "/bin/ls", toPath: app + "/Contents/Resources/outil")
+        try FileManager.default.createSymbolicLink(atPath: app + "/Contents/Resources/raccourci", withDestinationPath: "outil")
+        let plist: NSDictionary = ["CFBundleIdentifier": "org.exemple.Universelle", "CFBundleExecutable": "Universelle",
+                                   "CFBundlePackageType": "APPL", "CFBundleName": "Universelle"]
+        plist.write(toFile: app + "/Contents/Info.plist", atomically: true)
+        XCTAssertEqual(setxattr(exe, "org.exemple.marque", "oui", 3, 0, 0), 0)
+        let sign = Shell.run("/usr/bin/codesign", ["-s", "-", "--force", app], timeout: 60)
+        try XCTSkipUnless(sign.succeeded, "codesign indisponible : " + sign.stderr)
+        let installed = try XCTUnwrap(AppUninstaller.inspect(app, home: f.home))
+        XCTAssertTrue(IntelSlices.isUniversal(installed))
+        return (installed, exe)
+    }
+
+    func testFailedCheckLeavesOriginalUntouched() throws {
+        let f = try Fixture()
+        let lipo = try XCTUnwrap(IntelSlices.lipoPath(), "outils de développement absents")
+        let (app, exe) = try makeApp(f)
+        let before = try Data(contentsOf: URL(fileURLWithPath: exe))
+        let identity = FileIdentity.of(app.path)
+        let work = f.root + "/travail"
+        try FileManager.default.createDirectory(atPath: work, withIntermediateDirectories: true)
+        let candidate = IntelCandidate(app: app, intelBytes: 1)
+
+        // Gatekeeper réel : une app signée ad hoc est refusée.
+        let refused = IntelSlices.strip(candidate, tools: IntelSlices.Tools(lipo: lipo), home: f.home, running: { [] }, runningPaths: { [] },
+                                        facts: { _ in IntelSlices.Facts() }, trash: f.trasher, workRoot: work)
+        XCTAssertTrue(refused.succeeded.isEmpty)
+        XCTAssertTrue(refused.failures.first?.reason.contains("Gatekeeper") ?? false, refused.failures.first?.reason ?? "")
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: exe)), before, "original intact, octet pour octet")
+        XCTAssertEqual(FileIdentity.of(app.path), identity)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: work), [], "la copie est supprimée")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: f.testTrash), [])
+
+        // Ouverte pendant la copie : relu juste avant le remplacement, l'original reste en place.
+        final class Calls: @unchecked Sendable { var n = 0 }
+        let calls = Calls()
+        var tools = IntelSlices.Tools(lipo: lipo)
+        tools.assess = { _ in nil }
+        let openedMeanwhile = IntelSlices.strip(candidate, tools: tools, home: f.home,
+                                                running: { calls.n += 1; return calls.n == 1 ? [] : ["org.exemple.Universelle"] },
+                                                runningPaths: { [] }, facts: { _ in IntelSlices.Facts() }, trash: f.trasher, workRoot: work)
+        XCTAssertEqual(calls.n, 2)
+        XCTAssertTrue(openedMeanwhile.failures.first?.reason.hasPrefix("Ouverte") ?? false)
+        XCTAssertTrue(openedMeanwhile.entries.first?.message?.hasSuffix("telle quelle.") ?? false)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: exe)), before)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: work), [])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: f.testTrash), [])
+
+        // Mise à jour pendant la copie (autre version) : l'original reste en place.
+        let updated = IntelSlices.strip(IntelCandidate(app: app, intelBytes: 1, version: "0.9 / 1"), tools: tools, home: f.home,
+                                        running: { [] }, runningPaths: { [] }, facts: { _ in IntelSlices.Facts() },
+                                        trash: f.trasher, workRoot: work)
+        XCTAssertTrue(updated.failures.first?.reason.contains("version") ?? false, updated.failures.first?.reason ?? "")
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: exe)), before)
+        XCTAssertEqual(FileIdentity.of(app.path), identity)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: f.testTrash), [])
+
+        // Corbeille en échec après l'échange : l'original revient en place par un second échange.
+        let noTrash = IntelSlices.strip(IntelCandidate(app: app, intelBytes: 1, version: IntelSlices.version(of: app.path)), tools: tools,
+                                        home: f.home, running: { [] }, runningPaths: { [] }, facts: { _ in IntelSlices.Facts() },
+                                        trash: { _ in throw CocoaError(.fileWriteNoPermission) }, workRoot: work)
+        XCTAssertTrue(noTrash.succeeded.isEmpty)
+        XCTAssertTrue(noTrash.entries.first?.message?.hasSuffix("telle quelle.") ?? false, noTrash.entries.first?.message ?? "")
+        XCTAssertEqual(FileIdentity.of(app.path), identity)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: exe)), before)
+        XCTAssertNotNil(IntelSlices.slices(ofFile: exe).flatMap(IntelSlices.intelBytes), "toujours universelle")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: work), [])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: f.testTrash), [])
+
+        // App ouverte : rien n'est copié.
+        let running = IntelSlices.strip(candidate, tools: IntelSlices.Tools(lipo: lipo), home: f.home, running: { [] }, runningPaths: { [] },
+                                        facts: { _ in IntelSlices.Facts(isRunning: true) }, trash: f.trasher, workRoot: work)
+        XCTAssertTrue(running.failures.first?.reason.hasPrefix("Ouverte") ?? false)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: exe)), before)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: work), [])
+    }
+
+    func testOriginalKeptAsideWhenTrashAndSwapBackFail() throws {
+        let f = try Fixture()
+        let lipo = try XCTUnwrap(IntelSlices.lipoPath(), "outils de développement absents")
+        let (app, _) = try makeApp(f)
+        let identity = try XCTUnwrap(FileIdentity.of(app.path))
+        let work = f.root + "/travail"
+        try FileManager.default.createDirectory(atPath: work, withIntermediateDirectories: true)
+        var tools = IntelSlices.Tools(lipo: lipo)
+        tools.assess = { _ in nil }
+        var swaps = 0
+        let outcome = IntelSlices.strip(IntelCandidate(app: app, intelBytes: 1), tools: tools, home: f.home, running: { [] },
+                                        runningPaths: { [] }, facts: { _ in IntelSlices.Facts() },
+                                        trash: { _ in throw CocoaError(.fileWriteNoPermission) }, workRoot: work,
+                                        exchange: { a, b in swaps += 1; return swaps == 1 ? renamex_np(a, b, UInt32(RENAME_SWAP)) : -1 })
+        XCTAssertEqual(swaps, 2)
+        let entry = try XCTUnwrap(outcome.entries.first)
+        XCTAssertTrue(entry.succeeded)
+        XCTAssertEqual(outcome.freed, 0, "rien de libéré tant que l'original est gardé")
+        XCTAssertTrue(entry.message?.contains("rangé dans ~/Library/Application Support/CleanMyDev/Originaux/") ?? false, entry.message ?? "")
+        XCTAssertFalse(entry.message?.contains("telle quelle") ?? true)
+        // L'original, dans un dossier durable, est celui d'avant ; l'Historique sait le remettre.
+        let kept = try XCTUnwrap(entry.trashedPath)
+        XCTAssertTrue(kept.hasPrefix(f.home + "/Library/Application Support/CleanMyDev/Originaux/"))
+        XCTAssertTrue(FileIdentity.of(kept).map { identity.isSameItem(as: $0) } ?? false)
+        XCTAssertNotNil(IntelSlices.slices(ofFile: kept + "/Contents/MacOS/Universelle").flatMap(IntelSlices.intelBytes))
+        XCTAssertNil(IntelSlices.slices(ofFile: app.path + "/Contents/MacOS/Universelle").flatMap(IntelSlices.intelBytes))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: work), [])
+        try FileManager.default.removeItem(atPath: app.path)
+        XCTAssertNil(Cleaner.restore(entry))
+        XCTAssertTrue(FileIdentity.of(app.path).map { identity.isSameItem(as: $0) } ?? false)
+    }
+
+    func testSuccessReplacesWithVerifiedCopyAndTrashesOriginal() throws {
+        let f = try Fixture()
+        let lipo = try XCTUnwrap(IntelSlices.lipoPath(), "outils de développement absents")
+        let (app, exe) = try makeApp(f)
+        let work = f.root + "/travail"
+        try FileManager.default.createDirectory(atPath: work, withIntermediateDirectories: true)
+        var tools = IntelSlices.Tools(lipo: lipo)
+        tools.assess = { _ in nil } // Gatekeeper refuserait l'ad hoc ; la vraie vérification codesign reste.
+        let identity = try XCTUnwrap(FileIdentity.of(app.path))
+        let outcome = IntelSlices.strip(IntelCandidate(app: app, intelBytes: 1, version: IntelSlices.version(of: app.path)),
+                                        tools: tools, home: f.home, running: { [] },
+                                        runningPaths: { [] }, facts: { _ in IntelSlices.Facts() }, trash: f.trasher, workRoot: work)
+        XCTAssertEqual(outcome.failures.count, 0, outcome.failures.first?.reason ?? "")
+        XCTAssertGreaterThan(outcome.freed, 0)
+
+        // L'app en place : Apple seulement, signature intacte sans re-signature, attribut et lien conservés.
+        XCTAssertNil(IntelSlices.slices(ofFile: exe).flatMap(IntelSlices.intelBytes))
+        XCTAssertEqual(Shell.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path], timeout: 60).status, 0)
+        XCTAssertEqual(getxattr(exe, "org.exemple.marque", nil, 0, 0, 0), 3)
+        XCTAssertTrue(Paths.isSymlink(app.path + "/Contents/Resources/raccourci"))
+        // Le binaire scellé comme ressource a été remis d'origine (sinon la signature casse).
+        XCTAssertNotNil(IntelSlices.slices(ofFile: app.path + "/Contents/Resources/outil").flatMap(IntelSlices.intelBytes))
+
+        // L'original, universel, à la Corbeille ; l'Historique le dit.
+        let entry = try XCTUnwrap(outcome.entries.first { $0.succeeded })
+        let trashed = try XCTUnwrap(entry.trashedPath)
+        XCTAssertNotNil(IntelSlices.slices(ofFile: trashed + "/Contents/MacOS/Universelle").flatMap(IntelSlices.intelBytes))
+        XCTAssertEqual(entry.originalPath, app.path)
+        XCTAssertTrue(entry.message?.contains("mise à jour") ?? false)
+        // Échange atomique : l'original à la Corbeille est le même dossier (même inode), l'app en place est la copie.
+        XCTAssertTrue(FileIdentity.of(trashed).map { identity.isSameItem(as: $0) } ?? false)
+        XCTAssertFalse(FileIdentity.of(app.path).map { identity.isSameItem(as: $0) } ?? true)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: work), [])
+    }
+}

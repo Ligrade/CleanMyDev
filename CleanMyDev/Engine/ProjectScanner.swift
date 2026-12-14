@@ -202,7 +202,7 @@ enum ProjectScanner {
                         detail: "Le dossier du worktree n'existe plus ; git garde une référence orpheline.",
                         path: nil, size: 0, safety: .safe, category: .projects,
                         group: (repo as NSString).lastPathComponent,
-                        method: .command(executable: GitInspector.gitPath, arguments: ["-C", repo, "worktree", "prune"]),
+                        method: .command(executable: GitInspector.gitPath, arguments: GitInspector.safeOptions + ["-C", repo, "worktree", "prune"]),
                         ruleID: "git-worktree-prune", lastModified: nil, protectedReason: nil, regenerable: true)
                     if !items.contains(where: { $0.id == item.id }) { items.append(item) }
                     environments.append(ProjectEnvironment(
@@ -329,7 +329,7 @@ enum ProjectScanner {
             if spec.requiresGitIgnored {
                 // Seulement dans un dépôt git, et seulement si git ignore ce dossier.
                 guard isGit else { continue }
-                let r = Shell.run(GitInspector.gitPath, ["-C", parent, "check-ignore", "-q", spec.name], timeout: 10)
+                let r = GitInspector.run(["check-ignore", "-q", "--", spec.name], in: parent, timeout: 10)
                 guard r.status == 0 else { continue }
             }
             let hasLock = spec.lockfiles.isEmpty || spec.lockfiles.contains { Paths.lexists(parent + "/" + $0) }
@@ -423,7 +423,7 @@ enum ProjectScanner {
     /// Motif de protection si git suit des fichiers dans `parent/name` (ex. dossier build commité de force).
     /// Si git échoue ou expire dans un dépôt, on protège par prudence ; hors dépôt, rien à vérifier.
     static func trackedFilesReason(name: String, parent: String, inRepository: Bool) -> String? {
-        let r = Shell.run(GitInspector.gitPath, ["-C", parent, "ls-files", "-z", "--", ":(literal)" + name], timeout: 20)
+        let r = GitInspector.run(["ls-files", "-z", "--", ":(literal)" + name], in: parent, timeout: 20)
         if r.status == 0 {
             let count = r.stdout.split(separator: "\0").count
             return count == 0 ? nil : "\(count) fichier\(count > 1 ? "s" : "") suivi\(count > 1 ? "s" : "") par git à l'intérieur"
@@ -471,9 +471,11 @@ enum ProjectScanner {
     /// Clés trouvées dans `root` (chemins relatifs), en largeur d'abord pour voir vite target/deploy.
     /// `complete` est faux si la recherche a été tronquée (trop d'entrées, trop profond, dossier illisible) :
     /// une recherche tronquée sans résultat ne vaut pas « sans clé ».
+    /// `includeDirectories` : un dossier peut aussi correspondre (ex. « .git »), avant d'être sauté ou parcouru.
     static func keyFiles(in root: String, skipping: Set<String> = keylessDirectories,
-                         maxDepth: Int = 32, maxEntries: Int = 100_000, maxFiles: Int = 50,
-                         matching: (String) -> Bool = isKeyFile) -> (files: [String], complete: Bool) {
+                         maxDepth: Int = 32, maxEntries: Int = 100_000, maxFiles: Int = 50, includeDirectories: Bool = false,
+                         matching: (String) -> Bool = isKeyFile,
+                         matchingRelative: ((String) -> Bool)? = nil) -> (files: [String], complete: Bool) {
         let fm = FileManager.default
         var queue: [(String, Int)] = [(root, 0)]
         var index = 0
@@ -489,8 +491,9 @@ enum ProjectScanner {
                 if seen > maxEntries { return (files, false) }
                 let full = dir + "/" + child
                 let isDir = Paths.isDirectory(full) // lstat : un lien n'est jamais suivi
-                if !isDir && matching(child) {
-                    files.append(String(full.dropFirst(root.count + 1)))
+                let relative = String(full.dropFirst(root.count + 1))
+                if (!isDir || includeDirectories) && (matchingRelative?(relative) ?? matching(child)) {
+                    files.append(relative)
                     if files.count >= maxFiles { return (files, complete) }
                 }
                 guard isDir, !skipping.contains(child) else { continue }
@@ -513,7 +516,7 @@ enum ProjectScanner {
         let search = keyFiles(in: path, skipping: keylessDirectories.union(dependencyDirectories), maxFiles: .max,
                               matching: { isKeyFile($0) || isEnvFile($0) })
         guard !search.files.isEmpty else { return (nil, !search.complete) }
-        let r = Shell.run(GitInspector.gitPath, ["-C", path, "ls-files", "-z", "--"] + search.files.map { ":(literal)" + $0 }, timeout: 20)
+        let r = GitInspector.run(["ls-files", "-z", "--"] + search.files.map { ":(literal)" + $0 }, in: path, timeout: 20)
         // git en échec : aucun fichier n'est considéré comme suivi.
         let tracked = r.status == 0 ? Set(r.stdout.split(separator: "\0").map(String.init)) : []
         for file in search.files where !tracked.contains(file) {
