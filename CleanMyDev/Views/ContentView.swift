@@ -323,7 +323,7 @@ struct SidebarView: View {
             }
     }
 
-    private static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.4"
+    private static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3"
 
     private func diskRow(name: String, path: String, symbol: String, available: Int64, used: Int64, total: Int64,
                          tint: Color, dimmed: Bool = false) -> some View {
