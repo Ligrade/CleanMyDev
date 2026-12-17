@@ -847,6 +847,18 @@ final class SafetyChecksTests: XCTestCase {
         XCTAssertEqual(ok.entries.map(\.key), ["/a"])
     }
 
+    func testBranchHeaderWithDeletedUpstreamIsNotTreatedAsPushed() {
+        let gone = GitInspector.parseBranchHeader("main...origin/main [gone]")
+        XCTAssertEqual(gone.branch, "main")
+        XCTAssertFalse(gone.hasUpstream, "branche distante supprimée : à recompter")
+        XCTAssertNil(gone.ahead, "ne doit pas valoir 0")
+        let synced = GitInspector.parseBranchHeader("main...origin/main")
+        XCTAssertTrue(synced.hasUpstream)
+        XCTAssertEqual(synced.ahead, 0)
+        XCTAssertEqual(GitInspector.parseBranchHeader("main...origin/main [ahead 2, behind 1]").ahead, 2)
+        XCTAssertEqual(GitInspector.parseBranchHeader("No commits yet on main").branch, "main")
+    }
+
     func testCorruptedHistoryIsBackedUpBeforeBeingOverwritten() throws {
         let f = try Fixture()
         let url = URL(fileURLWithPath: f.root + "/history.json")

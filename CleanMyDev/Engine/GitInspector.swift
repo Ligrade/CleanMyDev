@@ -93,6 +93,26 @@ enum GitInspector {
         Paths.lexists(path + "/.git")
     }
 
+    /// Ligne `## …` de `git status --porcelain --branch`. Formats : « main...origin/main [ahead 2] », « main »,
+    /// « No commits yet on main », « HEAD (no branch) ». Une branche distante supprimée (« [gone] ») n'est pas
+    /// une branche suivie : ses commits ne sont plus nulle part ailleurs, ils comptent comme non poussés.
+    static func parseBranchHeader(_ header: String) -> (branch: String, hasUpstream: Bool, ahead: Int?) {
+        let namePart = header.components(separatedBy: " [").first ?? header
+        var branch = namePart.replacingOccurrences(of: "No commits yet on ", with: "")
+        var hasUpstream = false
+        if let range = namePart.range(of: "...") {
+            branch = String(namePart[..<range.lowerBound])
+            hasUpstream = !header.contains("[gone]")
+        }
+        var ahead: Int?
+        if let r = header.range(of: #"ahead (\d+)"#, options: .regularExpression) {
+            ahead = Int(header[r].split(separator: " ").last ?? "0")
+        } else if hasUpstream {
+            ahead = 0
+        }
+        return (branch, hasUpstream, ahead)
+    }
+
     static func status(of path: String) -> GitStatus? {
         let out = run(["status", "--porcelain=v1", "--branch", "--untracked-files=normal", "--ignore-submodules=dirty"], in: path, filters: true, timeout: 20)
         guard out.succeeded else { return nil }
@@ -102,20 +122,10 @@ enum GitInspector {
         var count = 0
         for line in out.stdout.split(separator: "\n", omittingEmptySubsequences: true) {
             if line.hasPrefix("## ") {
-                let header = String(line.dropFirst(3))
-                // Formats : "main...origin/main [ahead 2]", "main", "No commits yet on main", "HEAD (no branch)"
-                let namePart = header.components(separatedBy: " [").first ?? header
-                if let range = namePart.range(of: "...") {
-                    branch = String(namePart[..<range.lowerBound])
-                    hasUpstream = true
-                } else {
-                    branch = namePart.replacingOccurrences(of: "No commits yet on ", with: "")
-                }
-                if let r = header.range(of: #"ahead (\d+)"#, options: .regularExpression) {
-                    ahead = Int(header[r].split(separator: " ").last ?? "0")
-                } else if hasUpstream {
-                    ahead = 0
-                }
+                let parsed = parseBranchHeader(String(line.dropFirst(3)))
+                branch = parsed.branch
+                hasUpstream = parsed.hasUpstream
+                ahead = parsed.ahead
             } else {
                 count += 1
             }
