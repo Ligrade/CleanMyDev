@@ -847,6 +847,22 @@ final class SafetyChecksTests: XCTestCase {
         XCTAssertEqual(ok.entries.map(\.key), ["/a"])
     }
 
+    func testCorruptedHistoryIsBackedUpBeforeBeingOverwritten() throws {
+        let f = try Fixture()
+        let url = URL(fileURLWithPath: f.root + "/history.json")
+        XCTAssertTrue(HistoryStore.load(from: url).isEmpty, "absent : liste vide, aucune copie")
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: f.root).filter { $0.hasPrefix("history-illisible-") }.isEmpty)
+
+        let garbage = Data("{ pas du json".utf8)
+        try garbage.write(to: url)
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertTrue(HistoryStore.load(from: url, now: date).isEmpty)
+        _ = HistoryStore.load(from: url, now: date)
+        let backups = try FileManager.default.contentsOfDirectory(atPath: f.root).filter { $0.hasPrefix("history-illisible-") }
+        XCTAssertEqual(backups.count, 2, "la première copie n'est pas écrasée")
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: f.root + "/" + backups[0])), garbage)
+    }
+
     func testPathReplacedSinceScanIsRefused() throws {
         let f = try Fixture()
         f.write("Library/Caches/com.example.a/blob.bin", bytes: 1_000)

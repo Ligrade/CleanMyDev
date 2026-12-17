@@ -256,11 +256,28 @@ enum HistoryStore {
         return base.appendingPathComponent(Paths.isOverridden ? "history-test.json" : "history.json")
     }
 
-    static func load() -> [HistoryEntry] {
-        guard let data = try? Data(contentsOf: fileURL) else { return [] }
+    /// Un fichier présent mais illisible n'est pas pris pour un historique vide : il est copié de côté
+    /// avant que le prochain enregistrement ne l'écrase (sinon les chemins de la Corbeille seraient perdus).
+    static func load(from url: URL = fileURL, now: Date = Date()) -> [HistoryEntry] {
+        guard Paths.lexists(url.path) else { return [] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([HistoryEntry].self, from: data)) ?? []
+        if let data = try? Data(contentsOf: url), let entries = try? decoder.decode([HistoryEntry].self, from: data) {
+            return entries
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let dir = url.deletingLastPathComponent()
+        let base = url.deletingPathExtension().lastPathComponent + "-illisible-" + formatter.string(from: now)
+        var backup = dir.appendingPathComponent(base + ".json")
+        var n = 2
+        while Paths.lexists(backup.path) {
+            backup = dir.appendingPathComponent(base + "-\(n).json")
+            n += 1
+        }
+        try? FileManager.default.copyItem(at: url, to: backup)
+        return []
     }
 
     static func save(_ entries: [HistoryEntry]) {
