@@ -224,15 +224,16 @@ struct SidebarView: View {
             }
             .tag(SidebarDestination.intel)
         }
-        row(.orphans)
-        row(.systemJunk)
-        row(.largeFiles)
+        // Les écrans sans taille d'abord, puis les catégories chiffrées : pas de trous dans la colonne des tailles.
         Label {
             Text("Explorateur")
         } icon: {
             Image(systemName: "chart.bar.doc.horizontal").foregroundStyle(Theme.accent)
         }
         .tag(SidebarDestination.explorer)
+        row(.orphans)
+        row(.systemJunk)
+        row(.largeFiles)
         if Preferences.shared.scansICloud {
             HStack {
                 Label {
