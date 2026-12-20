@@ -213,6 +213,19 @@ enum GitInspector {
         return result
     }
 
+    /// HEAD détaché sur des commits qu'aucune branche, étiquette ni branche distante ne contient :
+    /// supprimer le worktree les rendrait introuvables. Illisible : protégé par prudence.
+    static func hasOrphanHead(_ path: String) -> Bool {
+        let symbolic = run(["symbolic-ref", "-q", "HEAD"], in: path, timeout: 10)
+        if symbolic.succeeded { return false }
+        guard symbolic.status == 1, !symbolic.timedOut else { return true }
+        let r = run(["for-each-ref", "--count=1", "--contains", "HEAD", "--format=%(refname)",
+                     "refs/heads", "refs/tags", "refs/remotes"], in: path, timeout: 20)
+        return !r.succeeded || r.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    static let orphanHeadReason = "Commits sur aucune branche : créez-en une avant de supprimer"
+
     /// La branche est-elle déjà fusionnée dans la branche principale du dépôt ?
     static func isMerged(branch: String, in repository: String) -> Bool {
         for base in ["main", "master"] {

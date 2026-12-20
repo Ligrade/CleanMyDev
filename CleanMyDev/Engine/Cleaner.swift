@@ -163,6 +163,7 @@ enum Cleaner {
                     fail("Le worktree contient des modifications non commitées.")
                     continue
                 }
+                if GitInspector.hasOrphanHead(path) { fail("Protégé : " + GitInspector.orphanHeadReason); continue }
                 // git efface définitivement les fichiers ignorés du worktree : une clé ou un .env non suivi serait perdu.
                 if let reason = ProjectScanner.worktreeKeyCheck(path, repository: repository).reason {
                     fail("Protégé : " + reason)

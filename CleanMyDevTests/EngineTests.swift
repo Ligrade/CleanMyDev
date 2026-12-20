@@ -847,6 +847,33 @@ final class SafetyChecksTests: XCTestCase {
         XCTAssertEqual(ok.entries.map(\.key), ["/a"])
     }
 
+    func testDetachedWorktreeWithUnreferencedCommitIsProtected() throws {
+        let f = try Fixture()
+        f.write("Documents/depot/a.txt")
+        f.git(["init", "-q"], in: "Documents/depot")
+        f.git(["add", "."], in: "Documents/depot")
+        f.git(["commit", "-qm", "init"], in: "Documents/depot")
+        f.git(["worktree", "add", "-q", "--detach", "../wt"], in: "Documents/depot")
+        let wt = f.home + "/Documents/wt"
+        XCTAssertFalse(GitInspector.hasOrphanHead(wt), "détaché sur un commit d'une branche")
+
+        f.write("Documents/wt/b.txt")
+        f.git(["add", "."], in: "Documents/wt")
+        f.git(["commit", "-qm", "travail"], in: "Documents/wt")
+        XCTAssertTrue(GitInspector.hasOrphanHead(wt))
+
+        let item = CleanupItem(id: "worktree|" + wt, title: "wt", detail: "", path: wt, size: 0, safety: .review,
+                               category: .projects, group: "depot",
+                               method: .gitWorktreeRemove(repository: f.home + "/Documents/depot"),
+                               ruleID: "git-worktree", lastModified: nil, protectedReason: nil, regenerable: false)
+        let outcome = Cleaner.clean([item], home: f.home, runningBundleIDs: [])
+        XCTAssertEqual(outcome.failures.first?.reason, "Protégé : " + GitInspector.orphanHeadReason)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: wt))
+
+        f.git(["branch", "sauve"], in: "Documents/wt")
+        XCTAssertFalse(GitInspector.hasOrphanHead(wt), "une branche garde les commits")
+    }
+
     func testBranchHeaderWithDeletedUpstreamIsNotTreatedAsPushed() {
         let gone = GitInspector.parseBranchHeader("main...origin/main [gone]")
         XCTAssertEqual(gone.branch, "main")

@@ -556,6 +556,7 @@ enum ProjectScanner {
         } else {
             protectedReason = "État git illisible"
         }
+        if protectedReason == nil, GitInspector.hasOrphanHead(env.path) { protectedReason = GitInspector.orphanHeadReason }
         if protectedReason == nil, let reason = keys.reason { protectedReason = reason }
         if keys.keySearchIncomplete {
             safety = .review
