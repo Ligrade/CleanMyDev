@@ -427,10 +427,13 @@ final class AppModel {
                 group.addTask {
                     ScanBatch(categories: [.installed], items: InstalledScanner.scan(progress: report), families: nil, partial: false)
                 }
-                for await batch in group {
+                // Analyse annulée : ses lots en retard ne se mélangent pas à la suivante.
+                for await batch in group where !Task.isCancelled {
                     self?.apply(batch)
                 }
             }
+            // Déjà terminée par `cancelScan` ; la conclure ici finirait l'analyse relancée entre-temps.
+            guard !Task.isCancelled else { return }
             self?.finishScan()
         }
     }
