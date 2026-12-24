@@ -382,6 +382,15 @@ enum AppUninstaller {
                           installed: [InstalledApp]? = nil, kept: [String] = [],
                           ignored: [String] = AppSettings.ignoredFolders) -> CleanupOutcome {
         var outcome = CleanupOutcome()
+        // Rien ne passe par la Corbeille ici : l'Historique et la pastille ne doivent pas l'annoncer, même après un
+        // passage en administrateur ou un échec. Seul un élément qui y est vraiment (`trashedPath`) garde ce libellé.
+        func relabeled(_ outcome: CleanupOutcome) -> CleanupOutcome {
+            var copy = outcome
+            for i in copy.entries.indices where copy.entries[i].trashedPath == nil && copy.entries[i].method == CleanupMethod.trash.label {
+                copy.entries[i].method = CleanupMethod.adminDelete.label
+            }
+            return copy
+        }
         // Revérifié maintenant : une autre copie a pu être installée depuis la recherche des restes.
         // Ses données sont partagées, donc seuls les restes partent avec la dernière copie.
         let copies = otherCopies(of: app, installed: installed, home: home)
@@ -420,7 +429,7 @@ enum AppUninstaller {
             outcome.entries += appOutcome.entries
             if let failure = appOutcome.failures.first {
                 outcome.failures.append(failure)
-                return outcome
+                return relabeled(outcome)
             }
         }
         let rest = Cleaner.clean(leftovers.filter(\.method.isActionable), home: home,
@@ -429,6 +438,6 @@ enum AppUninstaller {
         outcome.succeeded += rest.succeeded
         outcome.failures += rest.failures
         outcome.entries += rest.entries
-        return outcome
+        return relabeled(outcome)
     }
 }

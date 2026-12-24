@@ -1104,7 +1104,7 @@ final class SafetyFollowUpTests: XCTestCase {
         XCTAssertFalse(other("/Users/x/.Trash/Discord.app"))
     }
 
-    func testAdminRetryDependsOnTheErrorNotTheText() throws {
+    @MainActor func testAdminRetryDependsOnTheErrorNotTheText() throws {
         let f = try Fixture()
         let contents = f.home + "/Applications/Permission Manager.app/Contents"
         f.mkdir("Applications/Permission Manager.app/Contents/MacOS")
@@ -1127,6 +1127,16 @@ final class SafetyFollowUpTests: XCTestCase {
         XCTAssertEqual(calls.identities, [app.identity])
         XCTAssertEqual(outcome.failures.first?.reason, "refusé")
         XCTAssertTrue(f.exists("Applications/Permission Manager.app"))
+        XCTAssertEqual(outcome.entries.map(\.method), ["Suppression définitive"], "échec : la Corbeille n'était pas prévue")
+
+        // Mot de passe accepté : l'Historique et la pastille annoncent une suppression définitive, pas la Corbeille.
+        var sized = app
+        sized.size = 5_000_000
+        let removed = AppUninstaller.uninstall(sized, leftovers: [], home: f.home, runningBundleIDs: [], trash: denied,
+                                               adminRemove: { path, _ in try? FileManager.default.removeItem(atPath: path); return nil }, installed: [])
+        XCTAssertEqual(removed.succeeded.count, 1)
+        XCTAssertEqual(removed.entries.map(\.method), ["Suppression définitive"])
+        XCTAssertTrue(AppModel.cleanToast(for: removed).title.hasSuffix(" libérés"))
     }
 }
 
