@@ -67,6 +67,7 @@ struct DashboardView: View {
             .buttonStyle(.borderedProminent)
             .tint(Theme.accent)
             .controlSize(.extraLarge)
+            .disabled(model.isCleaning)
             .padding(.top, Theme.Space.xs)
         }
     }

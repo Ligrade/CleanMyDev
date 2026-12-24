@@ -215,6 +215,7 @@ final class AppModel {
                 keptItems[id] = nil
                 items[id] = item
             }
+            dedupeNestedPaths()
             refreshKeptProtection()
             pruneFamilies(removedRoots: [])
         }
@@ -239,6 +240,7 @@ final class AppModel {
         withAnimation {
             for (id, item) in keptItems { items[id] = item }
             keptItems = [:]
+            dedupeNestedPaths()
             refreshKeptProtection()
             pruneFamilies(removedRoots: [])
         }
@@ -391,7 +393,7 @@ final class AppModel {
     }
 
     func scanAll() {
-        guard !isScanning else { return }
+        guard !isScanning, !isCleaning else { return }
         scanTask?.cancel()
         phase = .scanning
         isRestoredScan = false
@@ -563,21 +565,36 @@ final class AppModel {
         phase = .idle
     }
 
-    /// Retire les éléments contenus dans un autre élément déjà listé (évite de compter deux fois).
+    /// Retire les éléments déjà couverts par un autre élément listé (évite de compter deux fois).
     private func dedupeNestedPaths() {
-        let withPaths = items.values.compactMap { item -> (String, CleanupItem)? in
+        for id in Self.redundantIDs(in: Array(items.values)) {
+            items[id] = nil
+            selection.remove(id)
+        }
+    }
+
+    /// Éléments contenus dans un autre, ou de même chemin. À chemin égal reste l'élément protégé, sinon le « sans risque »
+    /// (cache d'une app désinstallée), sinon le plus précis (un installeur plutôt qu'un gros fichier).
+    static func redundantIDs(in items: [CleanupItem]) -> Set<String> {
+        let withPaths = items.compactMap { item -> (String, CleanupItem)? in
             guard let p = item.path, case .trash = item.method, item.additionalPaths.isEmpty else { return nil }
             return (p, item)
-        }.sorted { $0.0.count < $1.0.count }
+        }.sorted { a, b in
+            if a.0.count != b.0.count { return a.0.count < b.0.count }
+            let ranks = [a.1, b.1].map { $0.protectedReason != nil ? 0 : $0.isPreselected ? 1 : $0.category != .largeFiles ? 2 : 3 }
+            if ranks[0] != ranks[1] { return ranks[0] < ranks[1] }
+            return a.1.id < b.1.id
+        }
         var kept: [String] = []
+        var redundant: Set<String> = []
         for (path, item) in withPaths {
-            if kept.contains(where: { path.hasPrefix($0 + "/") }) {
-                items[item.id] = nil
-                selection.remove(item.id)
+            if kept.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) {
+                redundant.insert(item.id)
             } else {
                 kept.append(path)
             }
         }
+        return redundant
     }
 
     // MARK: Panier

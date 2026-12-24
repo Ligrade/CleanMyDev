@@ -2344,6 +2344,43 @@ final class OrphanScannerTests: XCTestCase {
         XCTAssertEqual(found(f), ["LaunchAgents/com.parti.agent.plist"])
     }
 
+    func testCommonNameIsNotEnoughToOwnAFolder() throws {
+        let f = try Fixture()
+        for p in ["HTTPStorages/test", "WebKit/test", "Containers/test", "Saved Application State/test.savedState", "Application Scripts/test",
+                  "Application Support/test", "Logs/test", "HTTPStorages/com.test.outil", "Application Support/Zorglub", "Application Support/Outil IA"] {
+            f.write("Library/" + p + "/x")
+        }
+        let reports = f.home + "/Library/Logs/DiagnosticReports"
+        try FileManager.default.createDirectory(atPath: reports, withIntermediateDirectories: true)
+        for (file, id) in [("test-2026-12-01-101010.ips", "com.test.outil"), ("test-2026-12-02-101010.ips", "com.autre.programme"),
+                           ("test-2026-12-03-101010.ips", "com.test.outil2")] {
+            try #"{"app_name":"test","bundleID":"\#(id)"}"#.write(toFile: reports + "/" + file, atomically: true, encoding: .utf8)
+        }
+        func found(_ name: String, _ id: String) -> (all: Set<String>, checked: Set<String>, items: [CleanupItem]) {
+            let app = InstalledApp(path: f.home + "/Applications/" + name + ".app", name: name, bundleID: id, version: nil, executable: name.lowercased(),
+                                   teamID: nil, embeddedBundleIDs: [], isAppStore: false, size: 1, lastUsed: nil)
+            let items = AppUninstaller.leftovers(for: app, installed: [app], home: f.home)
+            let checked = AppUninstaller.preselection(items)
+            func short(_ i: CleanupItem) -> String { String((i.path ?? "").dropFirst((f.home + "/Library/").count)) }
+            return (Set(items.map(short)), Set(items.filter { checked.contains($0.id) }.map(short)), items)
+        }
+
+        // Nom courant, même repris dans l'identifiant : rien n'est attribué là où macOS nomme par identifiant, et le reste n'est pas coché.
+        let common = found("Test", "com.test.outil")
+        XCTAssertEqual(common.checked, ["HTTPStorages/com.test.outil", "Logs/DiagnosticReports/test-2026-12-01-101010.ips"])
+        XCTAssertEqual(common.all.subtracting(common.checked), ["Application Support/test", "Logs/test", "Logs/DiagnosticReports/test-2026-12-02-101010.ips",
+                                                               "Logs/DiagnosticReports/test-2026-12-03-101010.ips"])
+        let doubtful = try XCTUnwrap(common.items.first { $0.path == f.home + "/Library/Application Support/test" })
+        XCTAssertEqual(doubtful.safety, .review)
+        XCTAssertTrue(doubtful.isSelectable && doubtful.detail.contains("par son nom seulement"), doubtful.detail)
+
+        // Nom distinctif repris par l'identifiant : coché, comme avant. Sinon, proposé sans être coché.
+        XCTAssertEqual(found("Zorglub", "com.editeur.Zorglub").checked, ["Application Support/Zorglub"])
+        let unrelated = found("Outil IA", "com.editeur.sable")
+        XCTAssertEqual(unrelated.all, ["Application Support/Outil IA"])
+        XCTAssertTrue(unrelated.checked.isEmpty)
+    }
+
     func testUninstallFindsTeamGroupContainer() throws {
         let f = try Fixture()
         f.write("Library/Group Containers/J6S6Q257EK.group.ch.vpn.mac/x")
@@ -2462,6 +2499,45 @@ final class SystemLibraryTests: XCTestCase {
                                       adminDelete: { _ in "Suppression annulée." })
         XCTAssertEqual(cancelled.failures.first?.reason, "Suppression annulée.")
         XCTAssertEqual(cancelled.freed, 0)
+    }
+}
+
+@MainActor final class AppModelTests: XCTestCase {
+    func testNoScanStartsDuringACleaning() {
+        let model = AppModel()
+        model.isCleaning = true
+        model.scanAll()
+        XCTAssertFalse(model.isScanning)
+        if model.isScanning { model.cancelScan() }
+    }
+
+    func testSamePathIsListedOnce() {
+        func item(_ id: String, _ path: String, _ safety: Safety, others: [String] = []) -> CleanupItem {
+            CleanupItem(id: id, title: id, detail: "", path: path, size: 10, safety: safety, category: .systemJunk,
+                        group: "Test", method: .trash, ruleID: "test", additionalPaths: others)
+        }
+        let cache = "/Users/x/Library/Caches/com.exemple.app"
+        // Cache et reste d'app au même endroit : seul le « sans risque » reste, quel que soit l'ordre.
+        let same = [item("a-reste", cache, .review), item("b-cache", cache, .safe)]
+        XCTAssertEqual(AppModel.redundantIDs(in: same), ["a-reste"])
+        XCTAssertEqual(AppModel.redundantIDs(in: same.reversed()), ["a-reste"])
+        // Un installeur reste dans sa rubrique plutôt qu'en gros fichier, et une protection n'est jamais contournée.
+        let installer = item("old-installers", "/Users/x/Downloads/a.dmg", .review)
+        var large = item("large", "/Users/x/Downloads/a.dmg", .review)
+        large.category = .largeFiles
+        XCTAssertEqual(AppModel.redundantIDs(in: [large, installer]), ["large"])
+        var protected = item("z-protege", cache, .review)
+        protected.protectedReason = "test"
+        XCTAssertEqual(AppModel.redundantIDs(in: same + [protected]), ["a-reste", "b-cache"])
+        // Contenu dans un autre : retiré. Voisin au nom proche ou élément à plusieurs chemins : gardé.
+        XCTAssertEqual(AppModel.redundantIDs(in: [item("parent", cache, .review), item("enfant", cache + "/x", .safe),
+                                                  item("voisin", cache + "2", .safe), item("groupe", cache, .review, others: ["/Users/x/y"])]), ["enfant"])
+    }
+
+    func testAdminFailureTellsTheRealReason() {
+        XCTAssertTrue(Cleaner.adminFailure("rm: /Applications/X.app: Operation not permitted").hasPrefix("macOS bloque"))
+        XCTAssertEqual(Cleaner.adminFailure("rm: X: Read-only file system\n"), "rm: X: Read-only file system")
+        XCTAssertFalse(Cleaner.adminFailure("").isEmpty)
     }
 }
 

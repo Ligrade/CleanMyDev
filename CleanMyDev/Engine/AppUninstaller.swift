@@ -117,10 +117,24 @@ enum AppUninstaller {
         "plugins", "default", "user", "users", "settings", "preferences", "crashpad", "sentry", "squirrel",
     ]
 
+    /// Mots courants : même présents dans l'identifiant (« com.test.app »), ils ne prouvent pas à qui est un dossier.
+    static let commonWords: Set<String> = genericNames.union([
+        "test", "tests", "testing", "demo", "example", "sample", "main", "run", "runner", "start", "launch", "launcher",
+        "player", "viewer", "editor", "browser", "client", "server", "service", "agent", "daemon", "desktop", "game", "games",
+        "install", "installer", "setup", "uninstaller", "tool", "tools", "utility", "manager", "monitor", "studio", "project",
+        "java", "javaapplicationstub", "python", "node", "ruby", "applet", "droplet", "swift", "unity", "wrapper", "stub",
+    ])
+
+    /// Restes trouvés par le nom seul, sans preuve que ce sont ceux de l'app : jamais cochés d'office.
+    static let nameOnlyRuleID = "uninstall-name-only"
+
     struct Location: Sendable {
         var path: String
         var label: String
         var filesOnly: Bool = false
+        /// Les apps y choisissent le nom de leur dossier (« Discord »). Ailleurs, macOS le nomme d'après l'identifiant :
+        /// un simple nom y désigne un autre programme, sans rapport avec l'app.
+        var freeNames: Bool = false
         /// Partagé entre plusieurs apps d'un même éditeur : à vérifier, jamais coché d'office.
         var shared: Bool = false
         /// Dossier système (/Library) : suppression avec un mot de passe administrateur, non gérée ici.
@@ -130,8 +144,8 @@ enum AppUninstaller {
     static func locations(home: String = Paths.home) -> [Location] {
         let lib = home + "/Library"
         var list = [
-            Location(path: lib + "/Application Support", label: "Données de l'app"),
-            Location(path: lib + "/Caches", label: "Cache"),
+            Location(path: lib + "/Application Support", label: "Données de l'app", freeNames: true),
+            Location(path: lib + "/Caches", label: "Cache", freeNames: true),
             Location(path: lib + "/Preferences", label: "Préférences", filesOnly: true),
             Location(path: lib + "/Preferences/ByHost", label: "Préférences", filesOnly: true),
             Location(path: lib + "/Containers", label: "Conteneur"),
@@ -139,15 +153,15 @@ enum AppUninstaller {
             Location(path: lib + "/Saved Application State", label: "État des fenêtres"),
             Location(path: lib + "/HTTPStorages", label: "Stockage web"),
             Location(path: lib + "/WebKit", label: "Données WebKit"),
-            Location(path: lib + "/Logs", label: "Journaux"),
+            Location(path: lib + "/Logs", label: "Journaux", freeNames: true),
             Location(path: lib + "/Logs/DiagnosticReports", label: "Rapports de plantage", filesOnly: true),
             Location(path: lib + "/Application Scripts", label: "Scripts de l'app"),
             Location(path: lib + "/LaunchAgents", label: "Lancement automatique", filesOnly: true),
         ]
         if !Paths.isOverridden {
             list += [
-                Location(path: "/Library/Application Support", label: "Données partagées (système)", system: true),
-                Location(path: "/Library/Caches", label: "Cache (système)", system: true),
+                Location(path: "/Library/Application Support", label: "Données partagées (système)", freeNames: true, system: true),
+                Location(path: "/Library/Caches", label: "Cache (système)", freeNames: true, system: true),
                 Location(path: "/Library/Preferences", label: "Préférences (système)", filesOnly: true, system: true),
                 Location(path: "/Library/LaunchAgents", label: "Lancement automatique (système)", filesOnly: true, system: true),
                 Location(path: "/Library/LaunchDaemons", label: "Service système", filesOnly: true, system: true),
@@ -160,10 +174,28 @@ enum AppUninstaller {
     /// Le nom d'une entrée de bibliothèque correspond-il à cette app ? Renvoie la longueur de l'identifiant ou du nom
     /// reconnu (nil sinon) : entre deux apps, l'entrée revient à la correspondance la plus longue.
     static func matchLength(_ rawName: String, app: InstalledApp, location: Location) -> Int? {
-        var name = rawName.lowercased()
-        for suffix in [".plist", ".savedstate", ".binarycookies", ".ips", ".crash", ".diag"] where name.hasSuffix(suffix) {
-            name = String(name.dropLast(suffix.count))
+        let name = baseName(rawName)
+        var lengths = [identifierMatchLength(rawName, app: app)].compactMap { $0 }
+        // Rapports de plantage : « NomExécutable-2026-11-29-101010 ».
+        if location.label == "Rapports de plantage" {
+            lengths += appNames(app).filter { name.hasPrefix($0 + "-") || name.hasPrefix($0 + "_") }.map(\.count)
         }
+        // Dossier nommé comme l'app (« Application Support/Discord »).
+        if location.freeNames, appNames(app).contains(name) { lengths.append(name.count) }
+        return lengths.max()
+    }
+
+    private static func baseName(_ rawName: String) -> String {
+        let name = rawName.lowercased()
+        for suffix in [".plist", ".savedstate", ".binarycookies", ".ips", ".crash", ".diag"] where name.hasSuffix(suffix) {
+            return String(name.dropLast(suffix.count))
+        }
+        return name
+    }
+
+    /// Correspondance par l'identifiant de l'app ou celui de son équipe, une preuve à elle seule.
+    private static func identifierMatchLength(_ rawName: String, app: InstalledApp) -> Int? {
+        let name = baseName(rawName)
         let ids = app.allBundleIDs.map { $0.lowercased() }
         var lengths: [Int] = []
         // ByHost : « com.editeur.app.<UUID-machine> »
@@ -180,13 +212,31 @@ enum AppUninstaller {
             }
             if appNames(app).contains(rest) { lengths.append(rest.count) }
         }
-        // Rapports de plantage : « NomExécutable-2026-11-29-101010 ».
-        if location.label == "Rapports de plantage" {
-            lengths += appNames(app).filter { name.hasPrefix($0 + "-") || name.hasPrefix($0 + "_") }.map(\.count)
-        }
-        // Dossier nommé comme l'app (« Application Support/Discord »).
-        if !location.filesOnly, appNames(app).contains(name) { lengths.append(name.count) }
         return lengths.max()
+    }
+
+    /// Ce reste est-il sûrement celui de l'app ? Un nom identique ne suffit pas : il faut l'identifiant de l'app dans le nom,
+    /// dans le rapport de plantage, ou un nom distinctif repris par l'identifiant (« Discord » pour « com.hnc.Discord »).
+    static func isProven(_ path: String, app: InstalledApp, location: Location) -> Bool {
+        let rawName = (path as NSString).lastPathComponent
+        if identifierMatchLength(rawName, app: app) != nil { return true }
+        if location.label == "Rapports de plantage" {
+            guard let handle = FileHandle(forReadingAtPath: path) else { return false }
+            defer { try? handle.close() }
+            let head = String(decoding: (try? handle.read(upToCount: 4096)) ?? Data(), as: UTF8.self).lowercased()
+            // « "bundleID":"com.editeur.app" » (.ips) ou « Identifier: com.editeur.app » (.crash) : l'identifiant entier.
+            let tokens = Set(head.split { !($0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == "_") }.map(String.init))
+            return app.allBundleIDs.contains { tokens.contains($0.lowercased()) }
+        }
+        func plain(_ text: String) -> String { String(text.lowercased().filter { $0.isLetter || $0.isNumber }) }
+        let name = plain(rawName)
+        guard name.count >= 3, !commonWords.contains(name) else { return false }
+        // « logioptionsplus » pour « com.logi.optionsplus » : un ou plusieurs morceaux entiers qui se suivent.
+        let parts = app.bundleID.split(separator: ".").dropFirst().map { plain(String($0)) }
+        return parts.indices.contains { start in
+            var joined = ""
+            return parts[start...].contains { joined += $0; return joined == name }
+        }
     }
 
     /// Motif de protection si ce reste sert aussi à une autre app installée (ex. « com.google.Chrome.canary »
@@ -222,10 +272,11 @@ enum AppUninstaller {
         return nil
     }
 
-    /// Restes cochés d'office : tout ce qui peut partir, sauf les conteneurs partagés entre apps d'un même éditeur.
+    /// Restes cochés d'office : tout ce qui peut partir, sauf les conteneurs partagés entre apps d'un même éditeur
+    /// et ce qui n'est rattaché à l'app que par son nom.
     static func preselection(_ leftovers: [CleanupItem]) -> Set<String> {
         let shared = Set(locations().filter(\.shared).map(\.label))
-        return Set(leftovers.filter { $0.isSelectable && !shared.contains($0.group) }.map(\.id))
+        return Set(leftovers.filter { $0.isSelectable && !shared.contains($0.group) && $0.ruleID != nameOnlyRuleID }.map(\.id))
     }
 
     static func appNames(_ app: InstalledApp) -> Set<String> {
@@ -335,6 +386,11 @@ enum AppUninstaller {
                 var method: CleanupMethod = .trash
                 var safety: Safety = location.shared ? .review : .safe
                 var detail = location.label
+                let proven = isProven(full, app: app, location: location)
+                if !proven {
+                    safety = .review
+                    detail += " · trouvé par son nom seulement : vérifiez qu'il est bien à cette app"
+                }
                 // Gros dossier de données (jeux Steam, projets, sauvegardes…) : décision de l'utilisateur.
                 if !location.filesOnly && !location.label.hasPrefix("Cache") && size >= 100_000_000 {
                     safety = .review
@@ -354,7 +410,7 @@ enum AppUninstaller {
                     id: "leftover|" + full, title: child,
                     detail: detail + (location.system ? " · nécessite un mot de passe administrateur" : ""),
                     path: full, size: size, safety: safety, category: .orphans, group: location.label,
-                    method: method, ruleID: "uninstall-leftover", lastModified: Paths.modificationDate(full),
+                    method: method, ruleID: proven ? "uninstall-leftover" : nameOnlyRuleID, lastModified: Paths.modificationDate(full),
                     protectedReason: protectedReason, owningBundleIDs: app.allBundleIDs, regenerable: false).stampingIdentities())
             }
         }

@@ -94,7 +94,7 @@ enum ScanReport {
                 ("7-historique", .history), ("8-applications", .apps), ("9-tout-le-classement", .all), ("22-outils-polices", .category(.installed)),
             ]
             model.uninstaller.reload()
-            while model.uninstaller.apps.isEmpty { try? await Task.sleep(for: .milliseconds(200)) }
+            while model.uninstaller.isLoading { try? await Task.sleep(for: .milliseconds(200)) }
             if let discord = model.uninstaller.apps.first(where: { $0.name.localizedCaseInsensitiveContains("Brave") }) ?? model.uninstaller.apps.first {
                 model.uninstaller.select(discord.path)
                 while model.uninstaller.isSearchingLeftovers { try? await Task.sleep(for: .milliseconds(100)) }

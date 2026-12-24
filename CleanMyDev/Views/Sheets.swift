@@ -220,7 +220,8 @@ struct CartSheet: View {
                 Button("Supprimer", role: .destructive) { model.cleanCart() }
                     .buttonStyle(.borderedProminent)
                     .tint(.red)
-                    .keyboardShortcut(.defaultAction)
+                    // Entrée ne valide que ce qui se restaure : une suppression définitive demande un vrai clic.
+                    .keyboardShortcut(definitive ? nil : .defaultAction)
                     .disabled(cart.isEmpty || model.isScanning)
             }
             .padding(.horizontal, Theme.Space.xl)

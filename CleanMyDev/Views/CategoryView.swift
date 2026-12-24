@@ -381,6 +381,7 @@ struct EmptyCategoryView: View {
                 Button("Analyser mon Mac") { model.scanAll() }
                     .buttonStyle(.borderedProminent).tint(Theme.accent)
                     .controlSize(.large)
+                    .disabled(model.isCleaning)
                     .padding(.top, Theme.Space.xs)
             } else {
                 NothingHereView(detail: category?.subtitle)

@@ -445,7 +445,7 @@ private struct HubTile: View {
 
 /// Le logo, incrusté en filigrane au bas de la barre latérale : gris, fixe, il ne réagit pas à la souris.
 private struct SidebarMark: View {
-    private static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.1"
+    private static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.2"
 
     var body: some View {
         VStack(spacing: 6) {

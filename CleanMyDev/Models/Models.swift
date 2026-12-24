@@ -94,7 +94,7 @@ enum CleanupMethod: Codable, Sendable, Hashable {
     case gitWorktreeRemove(repository: String)
     /// Commande officielle de l'outil (ex. `xcrun simctl delete <UDID>`).
     case command(executable: String, arguments: [String])
-    /// Suppression définitive avec le mot de passe administrateur, réservée aux dossiers de `SharedFolder.isRelocated`.
+    /// Suppression définitive avec le mot de passe administrateur, réservée aux dossiers de `SharedFolder.isRelocated` et aux restes de `/Library` (`SystemLibrary`).
     case adminDelete
     /// Affiché pour information uniquement (ex. image disque Docker).
     case displayOnly

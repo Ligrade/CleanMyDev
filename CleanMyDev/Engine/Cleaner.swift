@@ -56,10 +56,16 @@ enum Cleaner {
         if let expected, let current = FileIdentity.of(path), !expected.isSameItem(as: current) {
             return changedMessage(path)
         }
-        if r.stderr.localizedCaseInsensitiveContains("not permitted") || Paths.lexists(path) {
+        return adminFailure(r.stderr)
+    }
+
+    /// Message d'un échec : « macOS bloque » seulement si c'est le cas, sinon la vraie erreur.
+    static func adminFailure(_ stderr: String) -> String {
+        if stderr.localizedCaseInsensitiveContains("not permitted") {
             return "macOS bloque la suppression : autorisez CleanMyDev dans Réglages Système › Confidentialité et sécurité › Gestion des apps."
         }
-        return r.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        let message = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        return message.isEmpty ? "La suppression avec le mot de passe administrateur n'a pas abouti." : message
     }
 
     /// Suppression de plusieurs dossiers avec un seul mot de passe (chemins passés en arguments, jamais collés dans le script).

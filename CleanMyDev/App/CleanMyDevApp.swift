@@ -50,7 +50,7 @@ struct CleanMyDevApp: App {
             CommandGroup(after: .newItem) {
                 Button("Analyser") { model.scanAll() }
                     .keyboardShortcut("r", modifiers: .command)
-                    .disabled(model.isScanning)
+                    .disabled(model.isScanning || model.isCleaning)
             }
         }
 
