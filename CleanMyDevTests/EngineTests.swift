@@ -87,7 +87,7 @@ final class PathGuardTests: XCTestCase {
         try FileManager.default.createDirectory(atPath: app, withIntermediateDirectories: true)
         let plist: NSDictionary = ["CFBundleIdentifier": "org.exemple.MonJeu", "CFBundlePackageType": "APPL"]
         plist.write(toFile: app + "/Info.plist", atomically: true)
-        XCTAssertTrue(Volumes.appBundleIDs(onVolume: ssd).contains("org.exemple.monjeu"))
+        XCTAssertEqual(Volumes.appPaths(onVolume: ssd), [ssd + "/Jeux/Mon Jeu.app"])
     }
 
     func testRefusesRootsAndOutsideHome() throws {

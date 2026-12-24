@@ -188,7 +188,7 @@ struct SidebarView: View {
                     diskRow(name: volume.name, path: volume.path, symbol: "externaldrive", available: volume.available,
                             used: volume.used, total: volume.total, tint: Theme.accent2, dimmed: !volume.isEnabled)
                 }
-                Text("by Ligrade · version \(Self.version)")
+                Text("by Ligrade")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .frame(maxWidth: .infinity, alignment: .center)
@@ -324,8 +324,6 @@ struct SidebarView: View {
             }
     }
 
-    private static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4"
-
     private func diskRow(name: String, path: String, symbol: String, available: Int64, used: Int64, total: Int64,
                          tint: Color, dimmed: Bool = false) -> some View {
         DiskButton(name: name, path: path, symbol: symbol, available: available, used: used, total: total,
@@ -447,6 +445,8 @@ private struct HubTile: View {
 
 /// Le logo, incrusté en filigrane au bas de la barre latérale : gris, fixe, il ne réagit pas à la souris.
 private struct SidebarMark: View {
+    private static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.1"
+
     var body: some View {
         VStack(spacing: 6) {
             Image(nsImage: NSApp.applicationIconImage)
@@ -459,8 +459,12 @@ private struct SidebarMark: View {
                 .font(.system(size: 11, weight: .semibold, design: .rounded))
                 .tracking(0.6)
                 .foregroundStyle(.tertiary)
+            Text("V.\(Self.version)")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
         }
         .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("CleanMyDev, version \(Self.version)")
     }
 }

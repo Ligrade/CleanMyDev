@@ -97,10 +97,6 @@ enum Volumes {
         return paths
     }
 
-    static func appBundleIDs(onVolume root: String, maxDepth: Int = 4) -> Set<String> {
-        Set(appPaths(onVolume: root, maxDepth: maxDepth).compactMap { Bundle(path: $0)?.bundleIdentifier?.lowercased() })
-    }
-
     /// Apps vues sur les volumes, y compris ceux débranchés aujourd'hui (identifiants et noms mémorisés).
     /// Évite de prendre pour « restes » les réglages d'une app installée sur un SSD non branché.
     /// `paths` : seulement celles des volumes branchés.
