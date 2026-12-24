@@ -39,6 +39,8 @@ struct ProjectEnvironment: Identifiable, Sendable, Hashable, Codable {
     /// Identifiants des éléments nettoyables liés à cet environnement.
     var itemIDs: [String]
     var isMissing: Bool = false
+    /// Dossier trop gros ou en partie illisible : la date d'activité est un minimum, le projet n'est jamais dit inactif.
+    var activityIncomplete: Bool? = nil
 }
 
 /// Les environnements regroupés sous un même projet (versions, copies, worktrees).
@@ -316,9 +318,12 @@ enum ProjectScanner {
         let guardrail = PathGuard(home: home)
         var dirMtime = Paths.modificationDate(path)
         if let commit = git?.lastCommitDate, commit > (dirMtime ?? .distantPast) { dirMtime = commit }
+        // Un fichier modifié dans un sous-dossier ne change ni la date du dossier du projet, ni celle du dernier commit.
+        let newest = newestSourceFile(in: path, skipping: Set(found.map(\.0)))
+        if let file = newest.date, file > (dirMtime ?? .distantPast) { dirMtime = file }
         let lastActivity = dirMtime
         let isRecent = lastActivity.map { Date().timeIntervalSince($0) < recentActivityDays * 86_400 } ?? false
-        let dormantSince = lastActivity.flatMap { Date().timeIntervalSince($0) >= dormantDays * 86_400 ? $0 : nil }
+        let dormantSince = !newest.complete ? nil : lastActivity.flatMap { Date().timeIntervalSince($0) >= dormantDays * 86_400 ? $0 : nil }
 
         var items: [CleanupItem] = []
         for (artifactPath, spec) in found {
@@ -373,8 +378,41 @@ enum ProjectScanner {
         }
         let env = ProjectEnvironment(
             path: path, name: name, kind: kind, technologies: tech.sorted(), git: git, mainRepository: nil,
-            lastActivity: lastActivity, artifactsSize: items.reduce(0) { $0 + $1.size }, itemIDs: items.map(\.id))
+            lastActivity: lastActivity, artifactsSize: items.reclaimableSize, itemIDs: items.map(\.id),
+            activityIncomplete: newest.complete ? nil : true)
         return AnalysedProject(environment: env, items: items)
+    }
+
+    /// Date du fichier de travail modifié le plus récemment, sans les artefacts trouvés, les dépendances, git ni les
+    /// worktrees de Claude (analysés à part). `complete` est faux si la recherche a été tronquée ou bloquée.
+    static func newestSourceFile(in root: String, skipping artifacts: Set<String> = [],
+                                 maxEntries: Int = 60_000) -> (date: Date?, complete: Bool) {
+        let fm = FileManager.default
+        let skipped = regenerableNames.subtracting(looseNames).union([".git", "xcuserdata"])
+        var queue = [root]
+        var index = 0
+        var seen = 0
+        var newest = 0
+        var complete = true
+        while index < queue.count {
+            let dir = queue[index]
+            index += 1
+            guard let children = try? fm.contentsOfDirectory(atPath: dir) else { complete = false; continue }
+            let isClaudeFolder = dir.hasSuffix("/.claude")
+            for child in children where !skipped.contains(child) && !(isClaudeFolder && child == "worktrees") {
+                seen += 1
+                if seen > maxEntries || Task.isCancelled { return (newest > 0 ? Date(timeIntervalSince1970: TimeInterval(newest)) : nil, false) }
+                let full = dir + "/" + child
+                var st = stat()
+                guard lstat(full, &st) == 0 else { continue }
+                switch st.st_mode & S_IFMT {
+                case S_IFDIR where !artifacts.contains(full): queue.append(full)
+                case S_IFREG: newest = max(newest, st.st_mtimespec.tv_sec)
+                default: break
+                }
+            }
+        }
+        return (newest > 0 ? Date(timeIntervalSince1970: TimeInterval(newest)) : nil, complete)
     }
 
     static func findArtifacts(in root: String, maxDepth: Int) -> [(String, ArtifactSpec)] {
@@ -531,6 +569,34 @@ enum ProjectScanner {
 
     // MARK: - Worktrees
 
+    /// Ce que git ignore et qui se recrée tout seul. Pas .wrangler : il peut contenir les bases D1/KV locales.
+    static let regenerableNames: Set<String> = Set(artifacts.map(\.name)).subtracting([".wrangler"])
+        .union(dependencyDirectories).union(["__pycache__", ".cache", ".eslintcache", "coverage", "next-env.d.ts", ".DS_Store"])
+
+    /// Noms trop courants pour couvrir ce qui est à l'intérieur : un fichier ignoré seul dans « build » peut être une donnée.
+    static let looseNames: Set<String> = ["build", "dist", "out", "target", "vendor", "coverage"]
+
+    /// Début de l'avertissement, reconnu par le bac pour l'afficher avant de confirmer.
+    static let worktreeDataPrefix = "Données locales effacées définitivement avec lui : "
+
+    /// Données ignorées par git qu'un worktree serait seul à contenir (base locale, exports…), ou nil.
+    /// `git worktree remove` les efface sans Corbeille. Une copie identique à celle du dépôt principal ne compte pas.
+    static func worktreeDataNote(_ path: String, repository: String) -> String? {
+        guard let entries = GitInspector.ignoredEntries(in: path) else { return worktreeDataPrefix + "impossibles à vérifier" }
+        let data = entries.filter { relative in
+            let parts = relative.split(separator: "/").map(String.init)
+            guard let name = parts.last else { return false }
+            if regenerableNames.contains(name) || name.hasSuffix(".pyc") || name.hasSuffix(".tsbuildinfo") { return false }
+            if parts.dropLast().contains(where: { regenerableNames.contains($0) && !looseNames.contains($0) }) { return false }
+            let own = path + "/" + relative
+            return Paths.isDirectory(own) || !FileManager.default.contentsEqual(atPath: own, andPath: repository + "/" + relative)
+        }
+        guard !data.isEmpty else { return nil }
+        let more = data.count - 3
+        return worktreeDataPrefix + data.prefix(3).joined(separator: ", ")
+            + (more > 0 ? " et \(more) autre\(more > 1 ? "s" : "")" : "")
+    }
+
     static func isClaudeWorktree(path: String, branch: String?) -> Bool {
         path.contains("/.claude/worktrees/") || (branch?.hasPrefix("claude/") ?? false)
     }
@@ -551,7 +617,7 @@ enum ProjectScanner {
                 protectedReason = "\(ahead) commit(s) ni poussé(s) ni fusionné(s)"
             } else if let branch = git.branch, GitInspector.isMerged(branch: branch, in: repository) {
                 detail += " · branche fusionnée"
-                if let last = env.lastActivity, Date().timeIntervalSince(last) > 3 * 86_400 { safety = .safe }
+                if let last = env.lastActivity, env.activityIncomplete != true, Date().timeIntervalSince(last) > 3 * 86_400 { safety = .safe }
             }
         } else {
             protectedReason = "État git illisible"
@@ -561,6 +627,11 @@ enum ProjectScanner {
         if keys.keySearchIncomplete {
             safety = .review
             detail += " · recherche de clés incomplète"
+        }
+        if protectedReason == nil, let note = worktreeDataNote(env.path, repository: repository) {
+            safety = .review
+            // En tête : la ligne est coupée après deux lignes à l'écran.
+            detail = note + " · " + detail
         }
         return CleanupItem(
             id: "worktree|" + env.path, title: "Worktree " + env.name, detail: detail,

@@ -27,7 +27,7 @@ Spécialisé « dev et IA » plutôt que nettoyeur généraliste. L'app comprend
 
 ## Capabilities and Constraints
 
-- Tout passe par la Corbeille et reste restaurable depuis l'Historique, sauf les commandes officielles signalées « définitif » (simctl, git worktree remove).
+- Tout passe par la Corbeille et reste restaurable depuis l'Historique, sauf ce qui est signalé « définitif » : la désinstallation d'une app et les commandes officielles (simctl, git worktree remove, Homebrew, caches Go et pnpm).
 - Trois niveaux de risque : Sans risque (présélectionné), À vérifier, Risqué. Seul le sans-risque est coché d'office.
 - Garde-fous : racines protégées, mémoire et réglages de Claude Code, travail git non sauvegardé, apps ouvertes, dossiers système des disques externes.
 - Interface en français. Pas de réseau : aucune donnée ne quitte le Mac.

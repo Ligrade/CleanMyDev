@@ -106,8 +106,10 @@ final class UninstallerModel {
         isSearchingLeftovers = true
         removeApp = true
         let installed = apps
+        let kept = owner?.keptPaths ?? []
         leftoverTask = Task.detached(priority: .userInitiated) { [weak self] in
-            let found = AppUninstaller.leftovers(for: app, installed: installed)
+            let found = KeepStore.protecting(AppUninstaller.leftovers(for: app, installed: installed), kept: kept,
+                                             ignored: AppSettings.ignoredFolders)
             let refs = ReferenceFinder.find(ReferenceFinder.terms(for: app), in: ReferenceFinder.configFiles())
             await self?.setLeftovers(found, references: refs, for: app.path)
         }
@@ -117,7 +119,7 @@ final class UninstallerModel {
         guard path == selectedPath else { return }
         leftovers = found
         references = refs
-        leftoverSelection = Set(found.filter(\.isSelectable).map(\.id))
+        leftoverSelection = AppUninstaller.preselection(found)
         isSearchingLeftovers = false
     }
 

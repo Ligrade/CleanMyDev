@@ -18,6 +18,7 @@ struct VolumeInfo: Identifiable, Sendable, Hashable {
 enum Volumes {
     static let disabledKey = "disabledVolumes"
     static let knownAppsKey = "volumeBundleIDs"
+    private static let knownAppNamesKey = "volumeAppNames"
 
     /// Dossiers système d'un volume, jamais parcourus ni supprimés.
     static let systemEntries: Set<String> = [
@@ -75,8 +76,8 @@ enum Volumes {
     // MARK: Apps installées sur les disques externes
 
     /// Apps rangées sur un volume (jusqu'à 4 niveaux), sans entrer dans les dossiers système.
-    static func appBundleIDs(onVolume root: String, maxDepth: Int = 4) -> Set<String> {
-        var ids = Set<String>()
+    static func appPaths(onVolume root: String, maxDepth: Int = 4) -> [String] {
+        var paths: [String] = []
         let fm = FileManager.default
         func visit(_ dir: String, depth: Int) {
             guard let children = try? fm.contentsOfDirectory(atPath: dir) else { return }
@@ -86,29 +87,38 @@ enum Volumes {
                 let full = dir + "/" + child
                 if Paths.isSymlink(full) || !Paths.isDirectory(full) { continue }
                 if child.hasSuffix(".app") {
-                    if let id = Bundle(path: full)?.bundleIdentifier { ids.insert(id.lowercased()) }
+                    paths.append(full)
                     continue
                 }
                 if depth < maxDepth { visit(full, depth: depth + 1) }
             }
         }
         visit(root, depth: 0)
-        return ids
+        return paths
     }
 
-    /// Identifiants des apps vues sur les volumes, y compris ceux débranchés aujourd'hui (mémorisés).
+    static func appBundleIDs(onVolume root: String, maxDepth: Int = 4) -> Set<String> {
+        Set(appPaths(onVolume: root, maxDepth: maxDepth).compactMap { Bundle(path: $0)?.bundleIdentifier?.lowercased() })
+    }
+
+    /// Apps vues sur les volumes, y compris ceux débranchés aujourd'hui (identifiants et noms mémorisés).
     /// Évite de prendre pour « restes » les réglages d'une app installée sur un SSD non branché.
-    static func knownExternalBundleIDs() -> Set<String> {
-        var stored = (UserDefaults.standard.dictionary(forKey: knownAppsKey) as? [String: [String]]) ?? [:]
-        if !Paths.isOverridden {
-            for volume in mounted() {
-                stored[volume.key] = Array(appBundleIDs(onVolume: volume.path)).sorted()
-            }
-            UserDefaults.standard.set(stored, forKey: knownAppsKey)
-        } else {
-            stored = [:]
-            for volume in mounted() { stored[volume.key] = Array(appBundleIDs(onVolume: volume.path)) }
+    /// `paths` : seulement celles des volumes branchés.
+    static func knownExternalApps() -> (bundleIDs: Set<String>, names: Set<String>, paths: [String]) {
+        let defaults = UserDefaults.standard
+        var ids = Paths.isOverridden ? [:] : (defaults.dictionary(forKey: knownAppsKey) as? [String: [String]]) ?? [:]
+        var names = Paths.isOverridden ? [:] : (defaults.dictionary(forKey: knownAppNamesKey) as? [String: [String]]) ?? [:]
+        var paths: [String] = []
+        for volume in mounted() {
+            let apps = appPaths(onVolume: volume.path)
+            paths += apps
+            ids[volume.key] = Set(apps.compactMap { Bundle(path: $0)?.bundleIdentifier?.lowercased() }).sorted()
+            names[volume.key] = Set(apps.map { (($0 as NSString).lastPathComponent as NSString).deletingPathExtension }).sorted()
         }
-        return Set(stored.values.flatMap { $0 })
+        if !Paths.isOverridden {
+            defaults.set(ids, forKey: knownAppsKey)
+            defaults.set(names, forKey: knownAppNamesKey)
+        }
+        return (Set(ids.values.flatMap { $0 }), Set(names.values.flatMap { $0 }), paths)
     }
 }

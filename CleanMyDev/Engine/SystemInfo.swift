@@ -27,6 +27,16 @@ enum AppSettings {
         }
     }
 
+    static let ignoredReason = "Dossier ignoré dans les Réglages"
+    static let containsIgnoredReason = "Contient un dossier ignoré dans les Réglages"
+
+    /// Motif de protection si l'un des chemins est dans un dossier ignoré, ou en contient un (il partirait avec lui).
+    static func ignoredReason(for paths: [String], in folders: [String] = ignoredFolders) -> String? {
+        if isIgnored(paths, in: folders) { return ignoredReason }
+        let holds = paths.contains { path in folders.contains { $0.hasPrefix(path.hasSuffix("/") ? path : path + "/") } }
+        return holds ? containsIgnoredReason : nil
+    }
+
     /// Refuse les racines dangereuses comme dossier de projets supplémentaire.
     static func validateExtraRoot(_ path: String) -> String? {
         let p = (path as NSString).standardizingPath

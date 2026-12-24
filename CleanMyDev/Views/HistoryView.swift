@@ -369,6 +369,7 @@ private struct StorageSettings: View {
                         Button {
                             ignored.removeAll { $0 == folder }
                             AppSettings.ignoredFolders = ignored
+                            model.dropIgnoredItems()
                         } label: { Image(systemName: "minus.circle") }
                         .buttonStyle(.borderless)
                         .help("Analyser de nouveau ce dossier")

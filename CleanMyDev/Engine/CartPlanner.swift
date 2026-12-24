@@ -19,9 +19,12 @@ enum CartPlanner {
         var jobs: [UninstallJob]
         var items: [CleanupItem]
 
-        var size: Int64 { jobs.reduce(0) { $0 + $1.size } + items.reduce(0) { $0 + $1.size } }
+        var size: Int64 { jobs.reduce(0) { $0 + $1.size } + items.distinctSize }
         var count: Int { jobs.reduce(0) { $0 + $1.itemCount } + items.count }
         var isEmpty: Bool { count == 0 }
+        /// Une partie au moins passe par la Corbeille : l'espace n'est rendu qu'une fois celle-ci vidée.
+        /// Les désinstallations n'y passent jamais (voir AppUninstaller.uninstall).
+        var usesTrash: Bool { items.contains(where: \.method.isRestorable) }
     }
 
     static func plan(items: [CleanupItem], jobs: [UninstallJob]) -> Plan {

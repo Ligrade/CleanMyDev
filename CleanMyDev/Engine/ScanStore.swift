@@ -35,12 +35,26 @@ enum ScanStore {
         }
     }
 
+    /// Retire des éléments nettoyés de l'analyse enregistrée, sans changer sa date. Utile pour ceux sans chemin
+    /// (simulateurs, commandes), que `stillPresent` ne peut pas reconnaître comme disparus.
+    static func forget(_ ids: Set<String>) {
+        guard !ids.isEmpty, let snapshot = load() else { return }
+        save(removing(ids, from: snapshot))
+    }
+
+    static func removing(_ ids: Set<String>, from snapshot: ScanSnapshot) -> ScanSnapshot {
+        var copy = snapshot
+        copy.items.removeAll { ids.contains($0.id) }
+        return copy
+    }
+
     static func clear() {
         try? FileManager.default.removeItem(at: fileURL)
     }
 
     /// Ce qui existe encore sur le disque : un élément dont tous les chemins ont disparu n'est pas restauré.
-    static func stillPresent(_ items: [CleanupItem]) -> [CleanupItem] {
-        items.filter { $0.allPaths.isEmpty || $0.allPaths.contains(where: Paths.lexists) }
+    /// `outside` : dossiers ignorés et disques exclus depuis l'analyse, dont rien ne revient.
+    static func stillPresent(_ items: [CleanupItem], outside: [String] = []) -> [CleanupItem] {
+        items.filter { ($0.allPaths.isEmpty || $0.allPaths.contains(where: Paths.lexists)) && !AppSettings.isIgnored($0.allPaths, in: outside) }
     }
 }

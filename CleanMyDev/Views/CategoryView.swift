@@ -76,8 +76,8 @@ struct ItemBrowser: View {
     private func header(_ visible: [CleanupItem]) -> some View {
         let all = scope.map { model.items(in: $0) } ?? model.allItems
         // Sur « Tout », le total exclut les gros fichiers personnels, comme la vue d'ensemble.
-        let total = scope == nil ? model.grandTotal : all.filter(\.method.isActionable).reduce(0) { $0 + $1.size }
-        let safe = all.filter(\.isPreselected).reduce(0) { $0 + $1.size }
+        let total = scope == nil ? model.grandTotal : all.reclaimableSize
+        let safe = all.filter(\.isPreselected).distinctSize
         return ScreenHeader(title: scope?.title ?? "Tout le classement",
                             subtitle: scope?.subtitle ?? "Tout ce que l'analyse a trouvé, du plus utile au moins sûr",
                             category: scope, symbol: scope == nil ? "list.number" : nil) {
@@ -141,7 +141,7 @@ struct ItemBrowser: View {
     }
 
     private func visibleCount(_ visible: [CleanupItem]) -> some View {
-        Text(plural(visible.count, "élément") + " · " + visible.reduce(0) { $0 + $1.size }.formattedBytes)
+        Text(plural(visible.count, "élément") + " · " + visible.distinctSize.formattedBytes)
             .font(.callout.monospacedDigit())
             .foregroundStyle(.secondary)
             .lineLimit(1)
@@ -204,7 +204,7 @@ struct ItemBrowser: View {
         var result = order.map { ($0, buckets[$0] ?? []) }
         if sort == .size || sort == .recommended {
             result.sort { lhs, rhs in
-                lhs.1.reduce(0) { $0 + $1.size } > rhs.1.reduce(0) { $0 + $1.size }
+                lhs.1.distinctSize > rhs.1.distinctSize
             }
         }
         if let i = result.firstIndex(where: { $0.0 == "Hors projet" }) { result.append(result.remove(at: i)) }
@@ -252,7 +252,7 @@ struct GroupHeader: View {
             Text(selectedCount > 0 ? "\(selectedCount)/\(items.count)" : "\(items.count)")
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             Spacer()
-            Text(items.reduce(0) { $0 + $1.size }.formattedBytes)
+            Text(items.distinctSize.formattedBytes)
                 .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
         }
         .padding(.vertical, 2)

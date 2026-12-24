@@ -51,6 +51,15 @@ final class Fixture {
     }
 }
 
+/// Date le dossier et tout ce qu'il contient d'il y a `days` jours.
+func setAge(_ path: String, days: Double) throws {
+    let date = Date(timeIntervalSinceNow: -days * 86_400)
+    for child in FileManager.default.enumerator(atPath: path)?.compactMap({ $0 as? String }) ?? [] {
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: path + "/" + child)
+    }
+    try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: path)
+}
+
 final class PathGuardTests: XCTestCase {
     func testExternalVolumeRules() throws {
         let f = try Fixture()
@@ -262,6 +271,7 @@ final class CleanupFlowTests: XCTestCase {
 
         // Cache d'app générique.
         f.write("Library/Caches/com.example.tool/blob.bin", bytes: 2_000_000)
+        f.write("Library/Caches/ms-playwright/webkit-1/blob.bin", bytes: 2_000_000)
 
         // --- Analyse ---
         let projects = await ProjectScanner.scan(roots: ["~/Documents"], home: f.home)
@@ -288,6 +298,9 @@ final class CleanupFlowTests: XCTestCase {
         XCTAssertFalse(claude.contains { $0.path?.contains("-live") ?? false }, "Projet existant : jamais proposé")
 
         XCTAssertTrue(rules.contains { $0.path == f.home + "/Library/Caches/com.example.tool" })
+        // Playwright : chaque navigateur, sans risque, et pas de ligne globale qui les masquerait.
+        XCTAssertEqual(rules.first { $0.path == f.home + "/Library/Caches/ms-playwright/webkit-1" }?.safety, .safe)
+        XCTAssertFalse(rules.contains { $0.path == f.home + "/Library/Caches/ms-playwright" })
 
         // --- Nettoyage de tout ce qui est sélectionnable, y compris un élément protégé forcé ---
         var toClean = all.filter(\.isSelectable)
@@ -437,6 +450,18 @@ final class CartPlannerTests: XCTestCase {
         let empty = UninstallJob(app: app, leftovers: [], removeApp: false)
         XCTAssertTrue(CartPlanner.plan(items: [], jobs: [empty]).isEmpty)
     }
+
+    func testTrashIsMentionedOnlyWhenUsed() {
+        let app = InstalledApp(path: "/Applications/Foo.app", name: "Foo", bundleID: "com.exemple.Foo", version: nil,
+                               executable: "Foo", teamID: nil, embeddedBundleIDs: [], isAppStore: false, size: 1000, lastUsed: nil)
+        var permanent = item("system", "/Library/Frameworks/X.framework")
+        permanent.method = .adminDelete
+        XCTAssertFalse(CartPlanner.plan(items: [permanent], jobs: []).usesTrash)
+        XCTAssertTrue(CartPlanner.plan(items: [permanent, item("npm", "/Users/x/.npm/_cacache")], jobs: []).usesTrash)
+        // Une désinstallation est définitive : elle ne fait pas mentionner la Corbeille.
+        XCTAssertFalse(CartPlanner.plan(items: [permanent], jobs: [UninstallJob(app: app, leftovers: [], removeApp: true)]).usesTrash)
+        XCTAssertFalse(CartPlanner.plan(items: [], jobs: [UninstallJob(app: app, leftovers: [], removeApp: true)]).usesTrash)
+    }
 }
 
 final class ScanStoreTests: XCTestCase {
@@ -460,6 +485,12 @@ final class ScanStoreTests: XCTestCase {
         XCTAssertEqual(decoded.items.last?.method, items.last?.method)
         // Le chemin disparu n'est pas restauré ; un élément sans chemin (simulateur…) l'est.
         XCTAssertEqual(Set(ScanStore.stillPresent(decoded.items).map(\.id)), [kept, "sim"])
+        // Dossier ignoré ou disque exclu depuis l'analyse : rien n'en revient.
+        XCTAssertEqual(ScanStore.stillPresent(decoded.items, outside: [dir.path]).map(\.id), ["sim"])
+        // Un élément sans chemin nettoyé après une analyse interrompue quitte l'analyse enregistrée, dont la date ne change pas.
+        let after = ScanStore.removing(["sim"], from: snapshot)
+        XCTAssertEqual(after.items.map(\.id), items.dropLast().map(\.id))
+        XCTAssertEqual(after.date, snapshot.date)
     }
 }
 
@@ -662,8 +693,7 @@ final class BuildNoindexTests: XCTestCase {
                                    "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
                                    "commit", "-qm", "init"], currentDirectory: f.home + "/" + rel)
         f.write(rel + "/build.noindex/Build/Products/Release/App.app/Contents/MacOS/App", bytes: 2_000_000)
-        let old = Date(timeIntervalSinceNow: -daysAgo * 86_400)
-        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: f.home + "/" + rel)
+        try setAge(f.home + "/" + rel, days: daysAgo)
         return f.home + "/" + rel
     }
 
@@ -1220,6 +1250,12 @@ final class LastFixesTests: XCTestCase {
         let slow = Shell.run("/bin/sleep", ["5"], timeout: 0.3)
         XCTAssertTrue(slow.timedOut)
         XCTAssertFalse(Shell.run("/usr/bin/true", []).timedOut)
+        // Un programme qui ignore la demande d'arrêt est arrêté de force.
+        let start = Date()
+        let stubborn = Shell.run("/bin/sh", ["-c", "trap '' TERM; sleep 12; sleep 12"], timeout: 1)
+        XCTAssertTrue(stubborn.timedOut)
+        XCTAssertFalse(stubborn.succeeded)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 6)
     }
 }
 
@@ -1403,7 +1439,7 @@ final class ScanReportJSONTests: XCTestCase {
         XCTAssertEqual(try ScanReportJSON.encode(report), data, "même entrée, mêmes octets")
 
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        XCTAssertEqual(json["schemaVersion"] as? Int, 1)
+        XCTAssertEqual(json["schemaVersion"] as? Int, 2)
         XCTAssertEqual(json["readOnly"] as? Bool, true)
         XCTAssertEqual(json["generatedAt"] as? String, "1970-01-01T00:00:00Z")
         let categories = try XCTUnwrap(json["categories"] as? [[String: Any]])
@@ -1936,3 +1972,488 @@ final class IntelSlicesTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: work), [])
     }
 }
+
+final class TotalsTests: XCTestCase {
+    private func item(_ paths: [String], _ size: Int64, _ category: CleanupCategory = .projects, safety: Safety = .safe,
+                      protected reason: String? = nil) -> CleanupItem {
+        CleanupItem(id: paths.first ?? "sim", title: "t", detail: "", path: paths.first, size: size, safety: safety, category: category,
+                    group: "g", method: .trash, ruleID: "artifact-t", protectedReason: reason, additionalPaths: Array(paths.dropFirst()))
+    }
+
+    func testNestedItemsAreCountedOnce() {
+        let tree = item(["/p/arbre"], 700, safety: .review), modules = item(["/p/arbre/node_modules"], 500)
+        // Même début de nom, ou caractère trié avant « / » : pas un contenu.
+        let near = item(["/p/arbre-2"], 10), dotted = item(["/p/arbre.bak"], 5)
+        let simulator = item([], 3)
+        XCTAssertEqual([modules, near, tree, simulator, dotted].distinctSize, 718)
+        XCTAssertEqual([modules, near].distinctSize, 510, "sans le worktree, son contenu compte")
+        XCTAssertEqual([CleanupItem]().distinctSize, 0)
+        // Un élément à plusieurs chemins n'est ignoré que s'il est entièrement contenu.
+        XCTAssertEqual([tree, item(["/p/arbre/a", "/ailleurs/b"], 20)].distinctSize, 720)
+        XCTAssertEqual([tree, item(["/p/arbre/a", "/p/arbre/b"], 20)].distinctSize, 700)
+        XCTAssertEqual([item(["/x", "/x/dedans"], 9)].distinctSize, 9, "jamais ignoré à cause de lui-même")
+        XCTAssertEqual(CartPlanner.plan(items: [tree, modules], jobs: []).size, 700)
+        XCTAssertEqual(CartPlanner.plan(items: [tree, modules], jobs: []).count, 2)
+    }
+
+    func testReclaimableExcludesProtected() {
+        // Worktree protégé : seul son node_modules peut partir.
+        let tree = item(["/p/arbre"], 700, protected: "2 modification(s) non commitée(s)"), modules = item(["/p/arbre/node_modules"], 500)
+        XCTAssertEqual([tree, modules].reclaimableSize, 500)
+        let report = ScanReportJSON.make(items: [item(["/p/b"], 700, safety: .review), item(["/p/b/node_modules"], 500), item(["/f"], 90, .largeFiles, safety: .dangerous)],
+                                         appVersion: "1", generatedAt: Date(), fullDiskAccess: true)
+        XCTAssertEqual(report.totals.reclaimableBytes, 700)
+        XCTAssertEqual(report.totals.safeBytes, 500)
+        XCTAssertEqual(report.categories.first { $0.id == CleanupCategory.projects.rawValue }?.totalBytes, 700)
+    }
+
+    func testRemainingFolderGetsLighter() {
+        let tree = item(["/p/arbre"], 700), near = item(["/p/arbre-2"], 10)
+        let after = [tree, near].subtracting(removed: [item(["/p/arbre/node_modules"], 500), item([], 50)])
+        XCTAssertEqual(after.map(\.size), [200, 10])
+        XCTAssertEqual([tree].subtracting(removed: [item(["/p/arbre/x"], 900)]).map(\.size), [0])
+    }
+}
+
+/// Ce qui ne doit jamais partir par erreur : données d'un worktree, d'une autre app, d'un autre projet, éléments gardés.
+final class DataLossTests: XCTestCase {
+    /// Dépôt « Documents/site » avec un worktree fusionné et inactif par branche.
+    private func makeRepository(_ f: Fixture, worktrees: [String]) throws {
+        let rel = "Documents/site"
+        f.write(rel + "/package.json")
+        try "node_modules/\n.wrangler/\n*.sqlite\n.DS_Store\n.env\n".write(toFile: f.home + "/" + rel + "/.gitignore", atomically: true, encoding: .utf8)
+        f.git(["init", "-q"], in: rel)
+        f.git(["add", "."], in: rel)
+        let commit = Shell.run("/bin/sh", ["-c", "GIT_AUTHOR_DATE='2026-01-01T00:00:00Z' GIT_COMMITTER_DATE='2026-01-01T00:00:00Z' "
+                                           + "git -c user.name=Test -c user.email=test@example.com -c commit.gpgsign=false commit -qm init"],
+                               currentDirectory: f.home + "/" + rel)
+        XCTAssertTrue(commit.succeeded, commit.stderr)
+        for name in worktrees { f.git(["worktree", "add", "-q", "-b", name, "../" + name], in: rel) }
+    }
+
+    /// Vieillit le dossier et ses fichiers : un worktree touché à l'instant n'est jamais « sans risque ».
+    private func age(_ path: String) throws { try setAge(path, days: 90) }
+
+    private func worktree(_ name: String, in f: Fixture) async throws -> CleanupItem {
+        let result = await ProjectScanner.scan(roots: ["~/Documents"], home: f.home)
+        return try XCTUnwrap(result.items.first { $0.id == "worktree|" + f.home + "/Documents/" + name })
+    }
+
+    func testWorktreeWithLocalDataIsNeverSafe() async throws {
+        let f = try Fixture()
+        try makeRepository(f, worktrees: ["vide", "donnees"])
+        f.write("Documents/site/copie.sqlite", bytes: 64)
+        // Régénérable, ou copie identique à celle du dépôt principal : rien à perdre.
+        f.write("Documents/vide/node_modules/lib/a.sqlite")
+        f.write("Documents/vide/.DS_Store")
+        f.write("Documents/vide/copie.sqlite", bytes: 64)
+        // Base D1 locale et base absente du dépôt principal.
+        f.write("Documents/donnees/.wrangler/state/v3/d1/db.sqlite")
+        f.write("Documents/donnees/clients.sqlite")
+        for name in ["vide", "donnees"] { try age(f.home + "/Documents/" + name) }
+
+        let empty = try await worktree("vide", in: f)
+        XCTAssertEqual(empty.safety, .safe, empty.detail)
+        let data = try await worktree("donnees", in: f)
+        XCTAssertEqual(data.safety, .review)
+        XCTAssertFalse(data.isPreselected)
+        XCTAssertTrue(data.detail.contains(".wrangler") && data.detail.contains("clients.sqlite"), data.detail)
+        XCTAssertTrue(data.detail.hasPrefix(ProjectScanner.worktreeDataPrefix), "l'avertissement ouvre la ligne et s'affiche dans le bac")
+
+        // Une base apparaît après l'analyse : refus juste avant la suppression.
+        f.write("Documents/vide/nouvelle.sqlite")
+        let refused = Cleaner.clean([empty], home: f.home, runningBundleIDs: [], trash: f.trasher)
+        XCTAssertTrue(refused.failures.first?.reason.contains("nouvelle.sqlite") ?? false, "\(refused.failures.map(\.reason))")
+        XCTAssertTrue(f.exists("Documents/vide/nouvelle.sqlite"))
+        // Données signalées à l'analyse, choisies par l'utilisateur : le worktree part.
+        XCTAssertTrue(Cleaner.clean([data], home: f.home, runningBundleIDs: [], trash: f.trasher).failures.isEmpty)
+        XCTAssertFalse(f.exists("Documents/donnees"))
+    }
+
+    private func app(_ f: Fixture, _ name: String, _ id: String, team: String? = "EQHXZ8M8AV") -> InstalledApp {
+        InstalledApp(path: f.home + "/Applications/" + name + ".app", name: name, bundleID: id, version: "1", executable: name,
+                     teamID: team, embeddedBundleIDs: [], isAppStore: false, size: 1, lastUsed: nil)
+    }
+
+    func testUninstallKeepsDataOfOtherInstalledApps() throws {
+        let f = try Fixture()
+        let own = ["Library/Preferences/com.exemple.nav.plist", "Library/Caches/com.exemple.nav/x", "Library/Caches/com.exemple.nav.assistant/x"]
+        let sibling = ["Library/Preferences/com.exemple.nav.canary.plist", "Library/Caches/com.exemple.nav.canary/x"]
+        let vendor = "Library/Group Containers/EQHXZ8M8AV.com.exemple/x"
+        let shared = "Library/Group Containers/group.com.exemple.nav/x"
+        for p in own + sibling + [vendor, shared] { f.write(p) }
+        let nav = app(f, "Navigateur", "com.exemple.nav"), canary = app(f, "Navigateur Canary", "com.exemple.nav.canary")
+
+        let found = AppUninstaller.leftovers(for: nav, installed: [nav, canary], home: f.home)
+        func item(_ relative: String) throws -> CleanupItem {
+            try XCTUnwrap(found.first { (f.home + "/" + relative + "/").hasPrefix(($0.path ?? "-") + "/") }, relative)
+        }
+        for p in own { XCTAssertNil(try item(p).protectedReason, p) }
+        for p in sibling + [vendor] {
+            XCTAssertTrue(try item(p).protectedReason?.contains("Navigateur Canary") ?? false, p)
+        }
+        // Un conteneur partagé peut partir, mais seulement si l'utilisateur le coche.
+        let checked = AppUninstaller.preselection(found)
+        XCTAssertTrue(try item(shared).isSelectable)
+        XCTAssertFalse(checked.contains(try item(shared).id))
+        XCTAssertEqual(checked, Set(try own.map { try item($0).id }))
+
+        // Canary installée après la recherche des restes : revérifiée à la désinstallation.
+        let before = AppUninstaller.leftovers(for: nav, installed: [nav], home: f.home)
+        XCTAssertTrue(before.allSatisfy(\.isSelectable), "seule installée : tout peut partir")
+        _ = AppUninstaller.uninstall(nav, leftovers: before, removeApp: false, home: f.home, runningBundleIDs: [], trash: f.trasher,
+                                     installed: [nav, canary])
+        for p in own { XCTAssertFalse(f.exists(p), p) }
+        for p in sibling + [vendor] { XCTAssertTrue(f.exists(p), p) }
+    }
+
+    func testRestoreRefusesAnotherItemWithTheSameName() throws {
+        let f = try Fixture()
+        let trash = f.testTrash
+        // Comme la vraie Corbeille : le nom d'origine est gardé.
+        let sameName: Cleaner.Trasher = { url in
+            let dest = URL(fileURLWithPath: trash).appendingPathComponent(url.lastPathComponent)
+            try FileManager.default.moveItem(at: url, to: dest)
+            return dest
+        }
+        func clean(_ project: String) throws -> HistoryEntry {
+            f.write("Documents/" + project + "/node_modules/" + project + ".js")
+            let item = CleanupItem(id: project, title: "node_modules", detail: "", path: f.home + "/Documents/" + project + "/node_modules",
+                                   size: 1, safety: .safe, category: .projects, group: project, method: .trash, ruleID: "t")
+            return try XCTUnwrap(Cleaner.clean([item], home: f.home, runningBundleIDs: [], trash: sameName).entries.first(where: \.succeeded))
+        }
+        let a = try clean("a")
+        try FileManager.default.removeItem(atPath: trash + "/node_modules") // Corbeille vidée
+        let b = try clean("b")
+        XCTAssertEqual(a.trashedPath, b.trashedPath)
+
+        XCTAssertNotNil(Cleaner.restore(a))
+        XCTAssertFalse(f.exists("Documents/a/node_modules"))
+        // Entrée d'avant l'identité : la date d'arrivée dans la Corbeille départage.
+        var old = b
+        old.trashedIdentity = nil
+        old.date = Date(timeIntervalSinceNow: -86_400)
+        XCTAssertNotNil(Cleaner.restore(old))
+        old.date = Date()
+        XCTAssertTrue(Cleaner.isStillTrashed(old, at: trash + "/node_modules"))
+        // L'identité survit à l'enregistrement de l'Historique, et une ancienne entrée se relit sans elle.
+        let reread = try JSONDecoder().decode(HistoryEntry.self, from: JSONEncoder().encode(b))
+        XCTAssertNotNil(reread.trashedIdentity)
+        XCTAssertNil(try JSONDecoder().decode(HistoryEntry.self, from: JSONEncoder().encode(old)).trashedIdentity)
+        XCTAssertNil(Cleaner.restore(reread))
+        XCTAssertTrue(f.exists("Documents/b/node_modules/b.js"))
+    }
+
+    func testKeptItemProtectsItsParent() async throws {
+        let f = try Fixture()
+        f.write("Library/Caches/outil/modele/gros.bin")
+        f.write("Library/Caches/outil-2/x")
+        func item(_ relative: String) -> CleanupItem {
+            CleanupItem(id: relative, title: relative, detail: "", path: f.home + "/" + relative, size: 1, safety: .safe,
+                        category: .systemJunk, group: "", method: .trash, ruleID: "t")
+        }
+        let kept = [f.home + "/Library/Caches/outil/modele"]
+        let items = [item("Library/Caches/outil"), item("Library/Caches/outil-2"), item("Library/Caches/outil/modele/gros.bin")]
+        // Affiché comme protégé, puis libéré quand l'élément n'est plus gardé.
+        let shown = KeepStore.protecting(items, kept: kept)
+        XCTAssertEqual(shown.map(\.isSelectable), [false, true, true])
+        XCTAssertEqual(KeepStore.protecting(shown, kept: []), items)
+
+        // Même oublié à l'affichage, le nettoyage refuse.
+        let outcome = Cleaner.clean([items[0], items[1]], home: f.home, runningBundleIDs: [], trash: f.trasher, kept: kept)
+        XCTAssertEqual(outcome.failures.map(\.item.id), ["Library/Caches/outil"])
+        XCTAssertTrue(f.exists("Library/Caches/outil/modele/gros.bin"))
+        XCTAssertFalse(f.exists("Library/Caches/outil-2"))
+
+        // Un worktree qui contient un élément gardé reste aussi.
+        try makeRepository(f, worktrees: ["branche"])
+        f.write("Documents/branche/node_modules/x")
+        let tree = try await worktree("branche", in: f)
+        let refused = Cleaner.clean([tree], home: f.home, runningBundleIDs: [], trash: f.trasher, kept: [f.home + "/Documents/branche/node_modules"])
+        XCTAssertEqual(refused.failures.count, 1)
+        XCTAssertTrue(f.exists("Documents/branche/node_modules/x"))
+    }
+}
+
+final class ProjectActivityTests: XCTestCase {
+    /// Projet Node inactif avec un dossier dist ignoré par git ; tout date d'il y a 180 jours.
+    private func makeProject(_ f: Fixture) throws -> String {
+        let rel = "Documents/site"
+        f.write(rel + "/package.json")
+        f.write(rel + "/src/pages/accueil.ts")
+        try "dist/\nnode_modules/\n".write(toFile: f.home + "/" + rel + "/.gitignore", atomically: true, encoding: .utf8)
+        f.git(["init", "-q"], in: rel)
+        f.write(rel + "/dist/app.js", bytes: 2_000_000)
+        f.write(rel + "/node_modules/lib/index.js")
+        try setAge(f.home + "/" + rel, days: 180)
+        return f.home + "/" + rel
+    }
+
+    func testEditInSubfolderKeepsProjectActive() throws {
+        let f = try Fixture()
+        let path = try makeProject(f)
+        func dist() throws -> CleanupItem {
+            try XCTUnwrap(ProjectScanner.analyse(projectAt: path, home: f.home)?.items.first { $0.title == "dist" })
+        }
+        XCTAssertEqual(try dist().safety, .safe, "inactif : dist se recrée")
+
+        // Artefacts et dépendances récents : ce n'est pas du travail.
+        f.write("Documents/site/node_modules/lib/index.js")
+        f.write("Documents/site/dist/app.js", bytes: 2_000_000)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -180 * 86_400)], ofItemAtPath: path)
+        XCTAssertEqual(try dist().safety, .safe)
+
+        // Un fichier source modifié sans commit : les dates du dossier du projet et du dernier commit ne bougent pas.
+        let handle = try XCTUnwrap(FileHandle(forWritingAtPath: path + "/src/pages/accueil.ts"))
+        try handle.write(contentsOf: Data("modifié".utf8))
+        try handle.close()
+        XCTAssertEqual(try dist().safety, .review)
+        let activity = try XCTUnwrap(ProjectScanner.analyse(projectAt: path, home: f.home)?.environment.lastActivity)
+        XCTAssertLessThan(Date().timeIntervalSince(activity), 3600)
+    }
+
+    func testTruncatedSearchIsNotComplete() throws {
+        let f = try Fixture()
+        let path = try makeProject(f)
+        XCTAssertTrue(ProjectScanner.newestSourceFile(in: path).complete)
+        XCTAssertFalse(ProjectScanner.newestSourceFile(in: path, maxEntries: 2).complete, "recherche coupée : jamais dit inactif")
+    }
+}
+
+final class IgnoredFolderTests: XCTestCase {
+    private func item(_ f: Fixture, _ relative: String) -> CleanupItem {
+        CleanupItem(id: relative, title: relative, detail: "", path: f.home + "/" + relative, size: 1, safety: .safe,
+                    category: .systemJunk, group: "", method: .trash, ruleID: "t")
+    }
+
+    func testIgnoredFolderProtectsItsParent() throws {
+        let f = try Fixture()
+        for p in ["Library/Caches/outil/precieux/x", "Library/Caches/outil-2/x"] { f.write(p) }
+        let parent = item(f, "Library/Caches/outil"), sibling = item(f, "Library/Caches/outil-2"), inside = item(f, "Library/Caches/outil/precieux/x")
+        for ignored in [[f.home + "/Library/Caches/outil/precieux"], [f.home + "/Library/Caches/outil/precieux/"]] {
+            let shown = KeepStore.protecting([parent, sibling, inside], kept: [], ignored: ignored)
+            XCTAssertEqual(shown.map(\.protectedReason), [AppSettings.containsIgnoredReason, nil, AppSettings.ignoredReason])
+            XCTAssertEqual(KeepStore.protecting(shown, kept: [], ignored: []), [parent, sibling, inside], "libéré quand le dossier n'est plus ignoré")
+        }
+        // Gardé et ignoré à la fois : libérer l'un ne libère pas l'autre.
+        let folder = [f.home + "/Library/Caches/outil/precieux"]
+        let both = KeepStore.protecting([parent], kept: folder, ignored: folder)
+        XCTAssertEqual(KeepStore.protecting(both, kept: [], ignored: folder).first?.isSelectable, false)
+
+        // Même oublié à l'affichage, le nettoyage refuse.
+        let outcome = Cleaner.clean([parent, sibling], home: f.home, runningBundleIDs: [], trash: f.trasher, ignored: folder)
+        XCTAssertEqual(outcome.failures.map(\.item.id), [parent.id])
+        XCTAssertTrue(f.exists("Library/Caches/outil/precieux/x"))
+        XCTAssertFalse(f.exists("Library/Caches/outil-2"))
+    }
+
+    func testUninstallKeepsIgnoredLeftovers() throws {
+        let f = try Fixture()
+        f.write("Library/Application Support/com.exemple.nav/profil/x")
+        f.write("Library/Caches/com.exemple.nav/x")
+        let app = InstalledApp(path: f.home + "/Applications/Nav.app", name: "Nav", bundleID: "com.exemple.nav", version: nil, executable: nil,
+                               teamID: nil, embeddedBundleIDs: [], isAppStore: false, size: 1, lastUsed: nil)
+        let found = AppUninstaller.leftovers(for: app, installed: [app], home: f.home)
+        _ = AppUninstaller.uninstall(app, leftovers: found, removeApp: false, home: f.home, runningBundleIDs: [], trash: f.trasher,
+                                     installed: [app], ignored: [f.home + "/Library/Application Support/com.exemple.nav/profil"])
+        XCTAssertTrue(f.exists("Library/Application Support/com.exemple.nav/profil/x"))
+        XCTAssertFalse(f.exists("Library/Caches/com.exemple.nav"))
+    }
+}
+
+final class OrphanScannerTests: XCTestCase {
+    private func inventory() -> OrphanScanner.Inventory {
+        var i = OrphanScanner.Inventory()
+        i.bundleIDs = ["com.itfinance.prorealtime", "org.moteur.0100", "io.github.compte.outil", "com.editeur.app",
+                       "unity.studio soleil gmbh.grand jeu"]
+        i.names = ["prorealtime", "moteur", "abletonlive12lite", "voicemod"]
+        i.groups = ["abcde12345.com.editeur.ancien"]
+        i.unreadableTeams = ["zzzzz99999"]
+        i.exactNames = ["deno", "homeenergyd"]
+        return i
+    }
+
+    private func found(_ f: Fixture) -> Set<String> {
+        Set(OrphanScanner.scan(home: f.home, inventory: inventory()).compactMap { $0.path.map { String($0.dropFirst(f.home.count + 9)) } })
+    }
+
+    func testIdentifiersAndProducts() {
+        let shared = OrphanScanner.Location(relativePath: "", label: "", hasTeamPrefix: true)
+        XCTAssertEqual(OrphanScanner.identifier(of: "J6S6Q257EK.group.ch.vpn.mac", in: shared)?.id, "ch.vpn.mac")
+        XCTAssertEqual(OrphanScanner.identifier(of: "group.com.exemple.app", in: shared)?.id, "com.exemple.app")
+        let web = OrphanScanner.Location(relativePath: "", label: "")
+        XCTAssertEqual(OrphanScanner.identifier(of: "com.exemple.app.binarycookies", in: web)?.id, "com.exemple.app")
+        let ids: Set<String> = ["io.github.compte.outil", "com.editeur.app"]
+        XCTAssertFalse(OrphanScanner.isInstalled("io.github.compte.autre", installed: ids), "même compte GitHub, autre app")
+        XCTAssertTrue(OrphanScanner.isInstalled("io.github.compte.outil.helper", installed: ids))
+        XCTAssertFalse(OrphanScanner.isInstalled("com.editeur.ap", installed: ids), "préfixe coupé au milieu d'un mot")
+    }
+
+    func testFindsSharedAndEmptyLeftovers() throws {
+        let f = try Fixture()
+        f.write("Library/Group Containers/J6S6Q257EK.group.ch.vpn.mac/x")
+        f.write("Library/Group Containers/ABCDE12345.com.editeur.ancien/x") // déclaré dans la signature d'une app installée
+        f.write("Library/Group Containers/ZZZZZ99999.com.inconnu.app/x")    // droits de l'éditeur illisibles
+        f.mkdir("Library/Group Containers/243LU875E5.groups.com.apple.podcasts")
+        f.mkdir("Library/Application Support/com.parti.app.jetons")
+        f.mkdir("Library/Application Support/com.editeur.app")
+        XCTAssertEqual(found(f), ["Group Containers/J6S6Q257EK.group.ch.vpn.mac", "Application Support/com.parti.app.jetons"])
+    }
+
+    func testPlainFolderNeedsStrictEvidence() throws {
+        let f = try Fixture()
+        let support = "Library/Application Support/"
+        // Orphelin : nom inconnu, vieux, sans app à l'intérieur.
+        f.write(support + "Vieux Logiciel/reglages.json")
+        // Revendiqués : éditeur dans l'identifiant, exécutable, version dans le nom, sous-dossier, identifiant avec espaces, outil, macOS.
+        for name in ["IT-Finance", "moteur", "VoicemodV3", "Editeur Son/Ableton Live", "Studio Soleil GmbH",
+                     "unity.Studio Soleil GmbH.Grand Jeu", "deno", "homeenergyd", "CrashReporter"] { f.write(support + name + "/x") }
+        // Une app est rangée dedans.
+        f.write(support + "Lanceur Inconnu/versions/Jeu.app/Contents/Info.plist")
+        try setAge(f.home + "/Library/Application Support", days: 90)
+        // Encore utilisé.
+        f.write(support + "Mystere/journal.log")
+
+        XCTAssertEqual(found(f), ["Application Support/Vieux Logiciel"])
+        let item = try XCTUnwrap(OrphanScanner.scan(home: f.home, inventory: inventory()).first)
+        XCTAssertEqual(item.safety, .review)
+        XCTAssertFalse(item.isPreselected)
+        XCTAssertTrue(item.detail.contains("sauvegardes"), item.detail)
+    }
+
+    func testLaunchAgentWithoutProgram() throws {
+        let f = try Fixture()
+        f.mkdir("Library/LaunchAgents")
+        f.write("Applications/Vivant.app/Contents/MacOS/agent")
+        for (name, program) in [("com.parti.agent", f.home + "/Applications/Parti.app/Contents/MacOS/agent"),
+                                ("com.vivant.agent", f.home + "/Applications/Vivant.app/Contents/MacOS/agent"),
+                                ("com.externe.agent", "/Volumes/SSD-debranche/App.app/Contents/MacOS/agent"), ("com.relatif.agent", "sh")] {
+            let plist: NSDictionary = ["Label": name, "ProgramArguments": [program, "--agent"]]
+            plist.write(toFile: f.home + "/Library/LaunchAgents/" + name + ".plist", atomically: true)
+        }
+        XCTAssertEqual(found(f), ["LaunchAgents/com.parti.agent.plist"])
+    }
+
+    func testUninstallFindsTeamGroupContainer() throws {
+        let f = try Fixture()
+        f.write("Library/Group Containers/J6S6Q257EK.group.ch.vpn.mac/x")
+        let app = InstalledApp(path: f.home + "/Applications/VPN.app", name: "VPN", bundleID: "ch.vpn.mac", version: nil, executable: nil,
+                               teamID: "J6S6Q257EK", embeddedBundleIDs: [], isAppStore: false, size: 1, lastUsed: nil)
+        XCTAssertEqual(AppUninstaller.leftovers(for: app, installed: [app], home: f.home).map(\.title), ["J6S6Q257EK.group.ch.vpn.mac"])
+    }
+
+    func testSharedFolder() throws {
+        let f = try Fixture()
+        let shared = SharedFolder(path: f.outside + "/Partage", relocatedOwner: getuid())
+        for name in ["Previously Relocated Items", "Previously Relocated Items 10", "Previously Relocated Items 2", "Relocated Items",
+                     "Relocated Items bis", "SC Info", "Vieux Jeu", "IT-Finance"] { f.write(name + "/x", in: shared.path) }
+        try FileManager.default.createSymbolicLink(atPath: shared.path + "/Previously Relocated Items 3", withDestinationPath: f.home)
+        try setAge(shared.path, days: 90)
+        let items = OrphanScanner.scan(home: f.home, inventory: inventory(), shared: shared)
+        let previous = try XCTUnwrap(items.first { $0.title.hasPrefix("Previously") })
+        XCTAssertEqual(previous.allPaths.map { ($0 as NSString).lastPathComponent },
+                       ["Previously Relocated Items", "Previously Relocated Items 2", "Previously Relocated Items 10"], "le lien est écarté")
+        XCTAssertEqual(Set(items.map(\.title)), ["Previously Relocated Items (3 dossiers)", "Relocated Items", "Relocated Items bis", "Vieux Jeu"])
+        XCTAssertTrue(items.allSatisfy { $0.safety == .review && $0.isSelectable })
+
+        // Mot de passe demandé une seule fois, pour ces dossiers-là uniquement.
+        let asked = DeletedPaths()
+        let admin: @Sendable ([String]) -> String? = { paths in
+            asked.calls.append(paths)
+            for p in paths { try? FileManager.default.removeItem(atPath: p) }
+            return nil
+        }
+        var forged = previous
+        forged.additionalPaths = [f.home + "/Documents"]
+        f.write("Documents/precieux")
+        let refused = Cleaner.clean([forged], home: f.home, runningBundleIDs: [], trash: f.trasher, shared: shared, adminDelete: admin)
+        XCTAssertEqual(refused.failures.count, 1)
+        XCTAssertTrue(asked.calls.isEmpty && f.exists("Documents/precieux"))
+        // Un dossier au bon nom mais qui n'est pas à root n'est jamais supprimé en administrateur.
+        XCTAssertFalse(SharedFolder(path: shared.path).isRelocated(shared.path + "/Relocated Items"))
+
+        let jeu = try XCTUnwrap(items.first { $0.title == "Vieux Jeu" })
+        let outcome = Cleaner.clean([previous, jeu], home: f.home, runningBundleIDs: [], trash: f.trasher, shared: shared, adminDelete: admin)
+        XCTAssertTrue(outcome.failures.isEmpty, "\(outcome.failures.map(\.reason))")
+        XCTAssertEqual(asked.calls, [previous.allPaths])
+        XCTAssertEqual(outcome.entries.first { $0.title == previous.title }?.trashedPath, nil)
+        XCTAssertNotNil(outcome.entries.first { $0.title == "Vieux Jeu" }?.trashedPath)
+
+        // Le garde-fou ordinaire refuse toujours ce dossier, et jamais les dossiers de service.
+        XCTAssertFalse(PathGuard(home: f.home).check(shared.path + "/IT-Finance").isAllowed)
+        XCTAssertFalse(PathGuard(home: f.home, shared: shared).check(shared.path + "/SC Info").isAllowed)
+        XCTAssertFalse(PathGuard(home: f.home, shared: shared).check(shared.path + "/IT-Finance/x").isAllowed)
+        let script = Shell.run("/usr/bin/osacompile", ["-o", f.root + "/admin.scpt"] + Cleaner.adminDeleteScript.flatMap { ["-e", $0] })
+        XCTAssertEqual(script.status, 0, script.stderr)
+    }
+}
+
+final class SystemLibraryTests: XCTestCase {
+    private func framework(_ lib: String, _ name: String, _ id: String) throws {
+        let dir = lib + "/Frameworks/" + name + ".framework/Resources"
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        (["CFBundleIdentifier": id] as NSDictionary).write(toFile: dir + "/Info.plist", atomically: true)
+    }
+
+    private func service(_ lib: String, _ relative: String, program: String) throws {
+        let path = lib + "/" + relative
+        try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        (["Program": program] as NSDictionary).write(toFile: path, atomically: true)
+    }
+
+    func testSystemLibraryLeftovers() throws {
+        let f = try Fixture()
+        let lib = f.outside + "/Library"
+        for p in ["Preferences/net.parti.plist", "Preferences/com.apple.reglage.plist", "Preferences/com.editeur.autre.plist", "Preferences/org.cups.printers.plist",
+                  "Application Support/Vieux Logiciel/x", "Application Support/Script Editor/x", "Application Support/Lanceur/Jeu.app/x",
+                  "PrivilegedHelperTools/com.parti.aide", "PrivilegedHelperTools/com.editeur.aide",
+                  "Extensions/Pilote.kext/x", "Audio/Plug-Ins/HAL/Audio.driver/x"] { f.write(p, in: lib) }
+        try framework(lib, "Panneau", "com.disparu.Panneau")
+        try framework(lib, "Python", "org.python.python")
+        try framework(lib, "Editeur", "com.editeur.Kit")
+        try service(lib, "LaunchDaemons/com.parti.aide.plist", program: lib + "/PrivilegedHelperTools/com.parti.aide")
+        try service(lib, "LaunchDaemons/com.mort.service.plist", program: lib + "/absent")
+        try setAge(lib, days: 90)
+        f.write("Preferences/com.recent.app.plist", in: lib) // écrit à l'instant
+
+        var known = OrphanScanner.Inventory()
+        known.bundleIDs = ["com.editeur.app"]
+        known.agentIDs = ["com.parti.aide"] // son service tourne encore : cela ne prouve pas que l'app existe
+        let system = SystemLibrary(path: lib, owner: getuid(), inventory: known)
+        let items = system.leftovers()
+        XCTAssertEqual(Set(items.map(\.title)), ["net.parti", "Vieux Logiciel", "Panneau.framework", "com.mort.service", "com.parti.aide"])
+        XCTAssertTrue(items.allSatisfy { $0.safety == .review && $0.method == .adminDelete })
+        let helper = try XCTUnwrap(items.first { $0.title == "com.parti.aide" })
+        XCTAssertEqual(helper.allPaths.map { ($0 as NSString).lastPathComponent }, ["com.parti.aide", "com.parti.aide.plist"])
+        XCTAssertTrue(SystemLibrary(path: lib, inventory: known).leftovers().isEmpty, "pas à root : jamais proposé")
+
+        // Un seul mot de passe pour tout ; un chemin forgé ou une app réinstallée depuis l'analyse : refus.
+        let asked = DeletedPaths()
+        let admin: @Sendable ([String]) -> String? = { paths in
+            asked.calls.append(paths)
+            for p in paths { try? FileManager.default.removeItem(atPath: p) }
+            return nil
+        }
+        var forged = helper
+        forged.id = "forge"
+        forged.additionalPaths = [lib + "/Extensions/Pilote.kext"]
+        var reinstalled = system
+        reinstalled.inventory?.bundleIDs.insert("com.disparu.app")
+        let framework = try XCTUnwrap(items.first { $0.title == "Panneau.framework" })
+        let outcome = Cleaner.clean([helper, forged, framework] + items.filter { $0.title == "net.parti" }, home: f.home, runningBundleIDs: [],
+                                    trash: f.trasher, system: reinstalled, adminDelete: admin)
+        XCTAssertEqual(Set(outcome.failures.map(\.item.id)), ["forge", framework.id])
+        XCTAssertEqual(asked.calls.count, 1)
+        XCTAssertEqual(outcome.succeeded.count, 2)
+        XCTAssertTrue(Paths.lexists(lib + "/Extensions/Pilote.kext") && Paths.lexists(lib + "/Frameworks/Panneau.framework"))
+
+        // Mot de passe refusé : rien n'est compté comme supprimé.
+        let cancelled = Cleaner.clean([framework], home: f.home, runningBundleIDs: [], trash: f.trasher, system: system,
+                                      adminDelete: { _ in "Suppression annulée." })
+        XCTAssertEqual(cancelled.failures.first?.reason, "Suppression annulée.")
+        XCTAssertEqual(cancelled.freed, 0)
+    }
+}
+
+/// Appels reçus par la fausse suppression administrateur.
+private final class DeletedPaths: @unchecked Sendable { var calls: [[String]] = [] }

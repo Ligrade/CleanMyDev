@@ -76,6 +76,30 @@ enum KeepStore {
         entries.filter { $0.key != key }
     }
 
+    static let containsReason = "Contient un élément que vous avez choisi de garder"
+
+    /// L'un de ces chemins est-il un élément gardé, ou en contient-il un ?
+    static func holdsKept(_ paths: [String], kept: [String]) -> Bool {
+        paths.contains { path in kept.contains { $0 == path || $0.hasPrefix(path + "/") } }
+    }
+
+    /// Motif de protection venant des choix de l'utilisateur (élément gardé, dossier ignoré), ou nil.
+    static func reason(for paths: [String], kept: [String], ignored: [String]) -> String? {
+        holdsKept(paths, kept: kept) ? containsReason : AppSettings.ignoredReason(for: paths, in: ignored)
+    }
+
+    /// Protège les éléments qui contiennent un élément gardé ou un dossier ignoré, et libère ceux qui n'en contiennent plus.
+    static func protecting(_ items: [CleanupItem], kept: [String], ignored: [String] = []) -> [CleanupItem] {
+        let own = [containsReason, AppSettings.ignoredReason, AppSettings.containsIgnoredReason]
+        return items.map { item in
+            // Un autre motif (git, garde-fou…) reste prioritaire.
+            if let current = item.protectedReason, !own.contains(current) { return item }
+            var copy = item
+            copy.protectedReason = reason(for: item.allPaths, kept: kept, ignored: ignored)
+            return copy
+        }
+    }
+
     /// Sépare les éléments à montrer de ceux que l'utilisateur garde.
     static func partition(_ items: [CleanupItem], kept: Set<String>) -> (shown: [CleanupItem], kept: [CleanupItem]) {
         var shown: [CleanupItem] = []

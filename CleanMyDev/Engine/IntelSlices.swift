@@ -451,18 +451,19 @@ enum IntelSlices {
                         + Paths.abbreviate(target, home: home) + " : reprenez-le depuis le Finder."
                     outcome.failures.append((item, reason))
                     outcome.entries.append(HistoryEntry(id: UUID(), date: Date(), title: item.title, originalPath: app.path, trashedPath: target,
-                                                        size: 0, method: "Retrait du code Intel", succeeded: false, message: reason))
+                                                        size: 0, method: "Retrait du code Intel", succeeded: false, message: reason,
+                                                        trashedIdentity: FileIdentity.of(target)))
                     return outcome
                 }
                 trashedURL = URL(fileURLWithPath: target)
             }
             entry = Cleaner.entry(for: original, succeeded: true, message: nil)
             entry.originalPath = app.path
-            entry.trashedPath = trashedURL?.path
+            entry.setTrashed(trashedURL?.path)
         } else if errno == ENOTSUP || errno == EINVAL || errno == EXDEV {
             // Volume sans échange atomique : l'original à la Corbeille (garde-fou, identité et app ouverte
             // revérifiés par Cleaner), puis la copie à sa place.
-            let trashed = Cleaner.clean([original], home: home, runningBundleIDs: runningNow, trash: trash, allowedAppBundles: [app.path])
+            let trashed = Cleaner.clean([original], home: home, runningBundleIDs: runningNow, trash: trash, allowedAppBundles: [app.path], ignored: [])
             guard trashed.failures.isEmpty, let first = trashed.entries.first(where: \.succeeded) else {
                 return fail(trashed.failures.first?.reason ?? "L'original n'a pas pu aller à la Corbeille.")
             }

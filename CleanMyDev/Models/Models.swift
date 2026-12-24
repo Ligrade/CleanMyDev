@@ -94,6 +94,8 @@ enum CleanupMethod: Codable, Sendable, Hashable {
     case gitWorktreeRemove(repository: String)
     /// Commande officielle de l'outil (ex. `xcrun simctl delete <UDID>`).
     case command(executable: String, arguments: [String])
+    /// Suppression définitive avec le mot de passe administrateur, réservée aux dossiers de `SharedFolder.isRelocated`.
+    case adminDelete
     /// Affiché pour information uniquement (ex. image disque Docker).
     case displayOnly
 
@@ -103,6 +105,7 @@ enum CleanupMethod: Codable, Sendable, Hashable {
         case .gitWorktreeRemove: "git worktree remove"
         case let .command(executable, arguments):
             Self.commandLabel(executable: executable, arguments: arguments)
+        case .adminDelete: "Suppression définitive"
         case .displayOnly: "Information seulement"
         }
     }
@@ -170,6 +173,44 @@ struct CleanupItem: Identifiable, Sendable, Hashable, Codable {
     var url: URL? { path.map { URL(fileURLWithPath: $0) } }
 }
 
+extension Collection where Element == CleanupItem {
+    /// Taille totale sans compter deux fois ce qui se trouve dans un autre élément de la liste
+    /// (ex. le node_modules d'un worktree listé à côté du worktree).
+    var distinctSize: Int64 {
+        let list = Array(self)
+        // Triés avec leur « / » final, les chemins contenus dans un dossier le suivent immédiatement.
+        let paths = list.indices.flatMap { i in list[i].allPaths.map { (path: $0 + "/", index: i) } }.sorted { $0.path < $1.path }
+        var covered = [Int](repeating: 0, count: list.count)
+        var container: (path: String, index: Int)?
+        for entry in paths {
+            if let c = container, entry.path.hasPrefix(c.path) {
+                if c.index != entry.index { covered[entry.index] += 1 }
+            } else {
+                container = entry
+            }
+        }
+        return list.indices.reduce(0) { total, i in
+            let count = list[i].allPaths.count
+            return count > 0 && covered[i] == count ? total : total + list[i].size
+        }
+    }
+
+    /// Ce qui peut vraiment être libéré : sans les éléments protégés ni ceux affichés pour information.
+    var reclaimableSize: Int64 { filter(\.isSelectable).distinctSize }
+
+    /// Après un nettoyage : un dossier restant pèse d'autant moins que ce qui en est parti.
+    func subtracting(removed: [CleanupItem]) -> [CleanupItem] {
+        map { item in
+            guard let path = item.path else { return item }
+            let gone = removed.filter { r in !r.allPaths.isEmpty && r.allPaths.allSatisfy { $0.hasPrefix(path + "/") } }
+            guard !gone.isEmpty else { return item }
+            var copy = item
+            copy.size = Swift.max(0, item.size - gone.distinctSize)
+            return copy
+        }
+    }
+}
+
 /// Identité d'un chemin sur le disque : un élément remplacé (supprimé puis recréé, lien changé) n'a plus la même.
 /// Ni date de modification ni taille : un cache change sans cesse sans être remplacé. Ni numéro de périphérique :
 /// il change quand un SSD est rebranché.
@@ -206,6 +247,15 @@ struct HistoryEntry: Codable, Sendable, Identifiable, Hashable {
     var succeeded: Bool
     var message: String?
     var restored: Bool = false
+    /// Identité de l'élément une fois dans la Corbeille, revérifiée avant de le remettre à sa place.
+    /// Optionnel : les entrées enregistrées avant ce champ se relisent sans lui.
+    var trashedIdentity: FileIdentity? = nil
+
+    /// Note où l'élément a été rangé, avec son identité à cet endroit.
+    mutating func setTrashed(_ path: String?) {
+        trashedPath = path
+        trashedIdentity = path.flatMap(FileIdentity.of)
+    }
 }
 
 /// Résultat d'un nettoyage.

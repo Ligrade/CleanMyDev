@@ -74,7 +74,7 @@ extension CleanupCategory {
                 ifCleaned: "Votre code n'est jamais proposé. Les dépendances se réinstallent en une commande. Un worktree est une copie de travail : sa branche reste dans le dépôt. Le travail non commité ou non poussé est protégé.")
         case .orphans:
             CategoryInfo(
-                what: "Préférences, caches, conteneurs et agents laissés par des apps que vous avez déjà supprimées. Aussi les albums et morceaux retirés de l'app Musique dont les fichiers sont restés dans le dossier Musique, et les anciennes bibliothèques qu'elle garde.",
+                what: "Préférences, caches, conteneurs et agents laissés par des apps que vous avez déjà supprimées. Aussi les albums et morceaux retirés de l'app Musique dont les fichiers sont restés dans le dossier Musique, et les anciennes bibliothèques qu'elle garde. Enfin, dans le dossier Partagé du Mac, les « Relocated Items » que macOS y laisse à chaque mise à jour, et ce que des apps absentes ont laissé dans la Bibliothèque du Mac (/Library).",
                 nature: .residue,
                 ifCleaned: "Aucun effet sur le Mac. Si vous réinstallez un jour l'app, elle repartira de zéro, sans vos anciens réglages. Pour la musique, les fichiers partent à la Corbeille : écoutez-les avant si l'album n'existe nulle part ailleurs.")
         case .systemJunk:

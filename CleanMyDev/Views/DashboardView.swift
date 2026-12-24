@@ -56,7 +56,7 @@ struct DashboardView: View {
                 .accessibilityHidden(true)
             Text("Libérez de l'espace sans casser vos projets")
                 .font(.largeTitle.weight(.semibold))
-            Text("CleanMyDev lit votre Mac sans rien toucher : caches de dev, worktrees de Claude, dépendances, restes d'apps. Chaque trouvaille est expliquée et classée par risque. Vous choisissez ce qui part, et tout passe par la Corbeille.")
+            Text("CleanMyDev lit votre Mac sans rien toucher : caches de dev, worktrees de Claude, dépendances, restes d'apps. Chaque trouvaille est expliquée et classée par risque. Vous choisissez ce qui part, et ce qui est définitif est signalé avant.")
                 .font(.title3)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: 640, alignment: .leading)
@@ -73,8 +73,8 @@ struct DashboardView: View {
 
     private var principles: some View {
         VStack(alignment: .leading, spacing: Theme.Space.l) {
-            principle("arrow.uturn.backward.circle", "Tout se restaure",
-                      "Les éléments vont à la Corbeille et reviennent en un clic depuis l'Historique. Les rares commandes définitives sont signalées.")
+            principle("arrow.uturn.backward.circle", "La Corbeille d'abord",
+                      "Les fichiers y vont et reviennent en un clic depuis l'Historique. Désinstaller une app et passer par une commande officielle (worktree git, simulateur, Homebrew…) est définitif : l'app le dit avant de confirmer.")
             principle("lock.shield", "Votre travail est protégé",
                       "Un projet ou un worktree avec du travail non commité ou non poussé ne peut pas être coché. La mémoire de Claude Code n'est jamais touchée.")
             principle("checkmark.circle", "Rien n'est coché d'office",
@@ -202,7 +202,7 @@ struct DashboardView: View {
 
     /// Le tri de l'analyse : ce qui part sans réfléchir, puis ce qui demande une décision.
     private var purgeCard: some View {
-        let safe = model.items.values.filter { $0.isPreselected && $0.category != .largeFiles }.reduce(Int64(0)) { $0 + $1.size }
+        let safe = model.items.values.filter { $0.isPreselected && $0.category != .largeFiles }.distinctSize
         let toReview = max(0, model.grandTotal - safe)
         let ranked = Ranking.recommendations(from: model.items.values, limit: 40).filter { $0.safety != .safe }
         let picks = Array((ranked.filter { model.blockingApps(for: $0).isEmpty } + ranked.filter { !model.blockingApps(for: $0).isEmpty }).prefix(4))

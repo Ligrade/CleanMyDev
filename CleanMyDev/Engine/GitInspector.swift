@@ -213,6 +213,17 @@ enum GitInspector {
         return result
     }
 
+    /// Fichiers et dossiers ignorés par git (chemins relatifs ; un dossier ignoré en entier compte pour un). Nil si illisible.
+    static func ignoredEntries(in path: String) -> [String]? {
+        let r = run(["status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=all", "--ignore-submodules=dirty"],
+                    in: path, filters: true, timeout: 20)
+        guard r.succeeded else { return nil }
+        return r.stdout.split(separator: "\0").filter { $0.hasPrefix("!! ") }.map { entry in
+            let relative = entry.dropFirst(3)
+            return String(relative.hasSuffix("/") ? relative.dropLast() : relative)
+        }
+    }
+
     /// HEAD détaché sur des commits qu'aucune branche, étiquette ni branche distante ne contient :
     /// supprimer le worktree les rendrait introuvables. Illisible : protégé par prudence.
     static func hasOrphanHead(_ path: String) -> Bool {

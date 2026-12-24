@@ -61,7 +61,7 @@ struct CartBar: View {
                 .controlSize(.large)
                 .disabled(cart.isEmpty || model.isScanning)
                 .keyboardShortcut(.delete, modifiers: .command)
-                .help("Revoir le bac puis le vider dans la Corbeille (⌘⌫)")
+                .help("Revoir le bac avant de le nettoyer (⌘⌫)")
             }
         }
         .padding(.horizontal, Theme.Space.xl)
@@ -109,10 +109,12 @@ struct CartSheet: View {
     var body: some View {
         let cart = model.cart
         let permanent = cart.items.filter { !$0.method.isRestorable }
+        // Une désinstallation ne passe jamais par la Corbeille : elle compte comme définitive.
+        let definitive = !permanent.isEmpty || !cart.jobs.isEmpty
         let blockers = Set(cart.items.flatMap { model.blockingApps(for: $0) } + cart.jobs.compactMap(blockingName)).sorted()
         let sections = Dictionary(grouping: cart.items, by: \.category)
             .map { (category: $0.key, items: $0.value.sorted { $0.size > $1.size }) }
-            .sorted { $0.items.reduce(0) { $0 + $1.size } > $1.items.reduce(0) { $0 + $1.size } }
+            .sorted { $0.items.distinctSize > $1.items.distinctSize }
 
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
@@ -144,7 +146,7 @@ struct CartSheet: View {
                         }
                     } header: {
                         sectionHeader(section.category.title, count: section.items.count,
-                                      size: section.items.reduce(0) { $0 + $1.size }) {
+                                      size: section.items.distinctSize) {
                             model.removeFromCart(section.items.map(\.id))
                         }
                     }
@@ -165,11 +167,14 @@ struct CartSheet: View {
             Divider()
 
             VStack(alignment: .leading, spacing: Theme.Space.s) {
-                Label(permanent.isEmpty
-                      ? "Tout part à la Corbeille et se restaure depuis l'Historique."
-                      : "\(plural(permanent.count, "élément")) nettoyé\(permanent.count > 1 ? "s" : "") par commande officielle, sans Corbeille : définitif.",
-                      systemImage: permanent.isEmpty ? "arrow.uturn.backward.circle" : "terminal")
-                    .foregroundStyle(permanent.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
+                Label(definitive
+                      ? [permanent.isEmpty ? nil : "\(plural(permanent.count, "élément")) nettoyé\(permanent.count > 1 ? "s" : "") sans passer par la Corbeille : définitif.",
+                         cart.jobs.isEmpty ? nil : "Les désinstallations sont définitives, sans Corbeille."]
+                            .compactMap { $0 }.joined(separator: " ")
+                        + (permanent.contains { $0.method == .adminDelete } ? " macOS vous demandera votre mot de passe." : "")
+                      : "Tout part à la Corbeille et se restaure depuis l'Historique.",
+                      systemImage: definitive ? "terminal" : "arrow.uturn.backward.circle")
+                    .foregroundStyle(definitive ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
                 if !blockers.isEmpty {
                     HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
                         Label("Quittez d'abord \(blockers.joined(separator: ", ")) : sinon ces éléments seront ignorés.",
@@ -197,8 +202,12 @@ struct CartSheet: View {
                           systemImage: "clock.arrow.circlepath")
                         .foregroundStyle(.secondary)
                 }
-                Text("L'espace n'est vraiment libéré qu'une fois la Corbeille vidée.")
-                    .font(.caption).foregroundStyle(.tertiary)
+                if cart.usesTrash {
+                    Text(permanent.isEmpty
+                         ? "L'espace n'est vraiment libéré qu'une fois la Corbeille vidée."
+                         : "Le reste part à la Corbeille : son espace n'est libéré qu'une fois celle-ci vidée.")
+                        .font(.caption).foregroundStyle(.tertiary)
+                }
             }
             .font(.callout)
             .padding(.horizontal, Theme.Space.xl)
@@ -279,6 +288,10 @@ private struct CartLine: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.title).lineLimit(1).truncationMode(.middle)
                 Text(item.group).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                // Un groupe entier se coche d'un clic : les bases locales perdues sont redites ici, avant de confirmer.
+                if item.detail.hasPrefix(ProjectScanner.worktreeDataPrefix) {
+                    Text(item.detail).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer()
             Text(item.size.formattedBytes).monospacedDigit().foregroundStyle(.secondary)

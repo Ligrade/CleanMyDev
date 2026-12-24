@@ -9,9 +9,12 @@ struct PathGuard: Sendable {
     let volumeRoots: [String]
     /// Apps que l'utilisateur a choisi de désinstaller (chemins exacts de .app, disque interne).
     let allowedAppBundles: Set<String>
+    /// Dossier Partagé, seulement pour les restes d'apps qui s'y trouvent (nil : refusé comme tout ce qui est hors du dossier personnel).
+    let shared: SharedFolder?
 
     init(home: String = Paths.home, extraAllowedRoots: [String] = Paths.isOverridden ? [] : AppSettings.extraRoots,
-         volumeRoots: [String] = Volumes.enabledRoots, allowedAppBundles: [String] = []) {
+         volumeRoots: [String] = Volumes.enabledRoots, allowedAppBundles: [String] = [], shared: SharedFolder? = nil) {
+        self.shared = shared
         self.allowedAppBundles = Set(allowedAppBundles.map { ($0 as NSString).standardizingPath })
         self.home = (home as NSString).standardizingPath
         self.extraAllowedRoots = extraAllowedRoots.map { ($0 as NSString).standardizingPath }
@@ -66,6 +69,9 @@ struct PathGuard: Sendable {
 
         // 0. Une app explicitement choisie pour être désinstallée.
         if allowedAppBundles.contains(path) { return AppUninstaller.checkBundle(path, home: home) }
+
+        // 0 bis. Un reste d'app rangé directement dans le dossier Partagé.
+        if let shared, shared.isUserFolder(path) { return .allowed }
 
         // 1. Sous le dossier personnel (ou une racine autorisée explicitement).
         let roots = [home] + extraAllowedRoots + volumeRoots

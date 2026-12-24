@@ -157,31 +157,75 @@ enum AppUninstaller {
         return list
     }
 
-    /// Le nom d'une entrée de bibliothèque correspond-il à cette app ?
-    static func matches(_ rawName: String, app: InstalledApp, location: Location) -> Bool {
+    /// Le nom d'une entrée de bibliothèque correspond-il à cette app ? Renvoie la longueur de l'identifiant ou du nom
+    /// reconnu (nil sinon) : entre deux apps, l'entrée revient à la correspondance la plus longue.
+    static func matchLength(_ rawName: String, app: InstalledApp, location: Location) -> Int? {
         var name = rawName.lowercased()
         for suffix in [".plist", ".savedstate", ".binarycookies", ".ips", ".crash", ".diag"] where name.hasSuffix(suffix) {
             name = String(name.dropLast(suffix.count))
         }
         let ids = app.allBundleIDs.map { $0.lowercased() }
+        var lengths: [Int] = []
         // ByHost : « com.editeur.app.<UUID-machine> »
-        for id in ids {
-            if name == id || name.hasPrefix(id + ".") { return true }
-            if name == "group." + id || name.hasPrefix("group." + id + ".") { return true }
+        for id in ids where name == id || name.hasPrefix(id + ".") || name == "group." + id || name.hasPrefix("group." + id + ".") {
+            lengths.append(id.count)
         }
         // Conteneurs partagés « TEAMID.com.editeur.app » ou « TEAMID.app ».
         if let team = app.teamID?.lowercased(), name.hasPrefix(team + ".") {
-            let rest = String(name.dropFirst(team.count + 1))
-            if ids.contains(where: { rest == $0 || rest.hasPrefix($0 + ".") || $0.hasPrefix(rest + ".") }) { return true }
-            if appNames(app).contains(rest) { return true }
+            var rest = String(name.dropFirst(team.count + 1))
+            if rest.hasPrefix("group.") { rest = String(rest.dropFirst(6)) } // « TEAMID.group.com.editeur.app »
+            for id in ids {
+                if rest == id || rest.hasPrefix(id + ".") { lengths.append(id.count) }
+                if id.hasPrefix(rest + ".") { lengths.append(rest.count) }
+            }
+            if appNames(app).contains(rest) { lengths.append(rest.count) }
         }
         // Rapports de plantage : « NomExécutable-2026-11-29-101010 ».
         if location.label == "Rapports de plantage" {
-            return appNames(app).contains { name.hasPrefix($0 + "-") || name.hasPrefix($0 + "_") }
+            lengths += appNames(app).filter { name.hasPrefix($0 + "-") || name.hasPrefix($0 + "_") }.map(\.count)
         }
         // Dossier nommé comme l'app (« Application Support/Discord »).
-        if !location.filesOnly, appNames(app).contains(name) { return true }
-        return false
+        if !location.filesOnly, appNames(app).contains(name) { lengths.append(name.count) }
+        return lengths.max()
+    }
+
+    /// Motif de protection si ce reste sert aussi à une autre app installée (ex. « com.google.Chrome.canary »
+    /// quand on retire « com.google.Chrome »), ou nil. Les copies de la même app sont traitées par `otherCopies`.
+    static func otherOwnerReason(of path: String, app: InstalledApp, installed: [InstalledApp], home: String = Paths.home) -> String? {
+        let parent = (path as NSString).deletingLastPathComponent
+        let rawName = (path as NSString).lastPathComponent
+        guard let location = locations(home: home).first(where: { $0.path == parent }),
+              let own = matchLength(rawName, app: app, location: location) else { return nil }
+        let other = installed.first { candidate in
+            candidate.path != app.path && candidate.bundleID.lowercased() != app.bundleID.lowercased()
+                && (matchLength(rawName, app: candidate, location: location) ?? 0) >= own
+        }?.name ?? registeredOwner(of: rawName, longerThan: own, app: app, home: home)
+        return other.map { "Sert à " + $0 + ", toujours installée" }
+    }
+
+    /// App connue de macOS hors des dossiers d'apps (disque externe, Téléchargements…) dont l'identifiant, plus long
+    /// que celui de l'app retirée, commence ce nom.
+    private static func registeredOwner(of rawName: String, longerThan length: Int, app: InstalledApp, home: String) -> String? {
+        guard !Paths.isOverridden else { return nil }
+        var parts = rawName.split(separator: ".").map(String.init)
+        if let first = parts.first?.lowercased(), first == "group" || first == app.teamID?.lowercased() { parts.removeFirst() }
+        while parts.count > 1, parts.joined(separator: ".").count > length {
+            let urls = NSWorkspace.shared.urlsForApplications(withBundleIdentifier: parts.joined(separator: "."))
+            if !urls.isEmpty {
+                let readOnly = readOnlyVolumes()
+                if let url = urls.first(where: { isOtherInstall($0.path, of: app.path, home: home, readOnlyVolumes: readOnly) }) {
+                    return url.deletingPathExtension().lastPathComponent
+                }
+            }
+            parts.removeLast()
+        }
+        return nil
+    }
+
+    /// Restes cochés d'office : tout ce qui peut partir, sauf les conteneurs partagés entre apps d'un même éditeur.
+    static func preselection(_ leftovers: [CleanupItem]) -> Set<String> {
+        let shared = Set(locations().filter(\.shared).map(\.label))
+        return Set(leftovers.filter { $0.isSelectable && !shared.contains($0.group) }.map(\.id))
     }
 
     static func appNames(_ app: InstalledApp) -> Set<String> {
@@ -276,6 +320,7 @@ enum AppUninstaller {
         // Une autre copie de l'app est installée : ses données sont aussi les siennes, seule cette copie peut partir.
         let copies = otherCopies(of: app, installed: installed, home: home)
         let sharedReason = copies.first.map { "Données partagées avec une autre copie de l'app (" + Paths.abbreviate($0, home: home) + ")" }
+        let others = installed ?? listApps(home: home)
         var items: [CleanupItem] = []
         var seen = Set<String>()
         for location in locations(home: home) {
@@ -283,7 +328,7 @@ enum AppUninstaller {
             for child in children where !child.hasPrefix(".") {
                 let full = location.path + "/" + child
                 if location.filesOnly && Paths.isDirectory(full) { continue }
-                guard matches(child, app: app, location: location), seen.insert(full).inserted else { continue }
+                guard matchLength(child, app: app, location: location) != nil, seen.insert(full).inserted else { continue }
                 if Paths.isSymlink(full) && !location.filesOnly { continue }
                 let size = SizeCalculator.size(of: full).bytes
                 var protectedReason: String?
@@ -302,6 +347,8 @@ enum AppUninstaller {
                     protectedReason = reason
                 } else if let sharedReason {
                     protectedReason = sharedReason
+                } else {
+                    protectedReason = otherOwnerReason(of: full, app: app, installed: others, home: home)
                 }
                 items.append(CleanupItem(
                     id: "leftover|" + full, title: child,
@@ -332,12 +379,20 @@ enum AppUninstaller {
                           runningBundleIDs: [String] = RunningApps.bundleIDs(),
                           trash: Cleaner.Trasher = Cleaner.permanentDelete,
                           adminRemove: @Sendable (String, FileIdentity?) -> String? = { Cleaner.removeAsAdmin($0, expected: $1) },
-                          installed: [InstalledApp]? = nil) -> CleanupOutcome {
+                          installed: [InstalledApp]? = nil, kept: [String] = [],
+                          ignored: [String] = AppSettings.ignoredFolders) -> CleanupOutcome {
         var outcome = CleanupOutcome()
         // Revérifié maintenant : une autre copie a pu être installée depuis la recherche des restes.
         // Ses données sont partagées, donc seuls les restes partent avec la dernière copie.
         let copies = otherCopies(of: app, installed: installed, home: home)
-        var leftovers = leftovers
+        var leftovers = KeepStore.protecting(leftovers, kept: kept, ignored: ignored)
+        // Même revérification pour une autre app qui se servirait de ces fichiers.
+        let others = leftovers.isEmpty ? [] : installed ?? listApps(home: home)
+        leftovers = leftovers.map { leftover in
+            var l = leftover
+            l.protectedReason = l.protectedReason ?? l.path.flatMap { otherOwnerReason(of: $0, app: app, installed: others, home: home) }
+            return l
+        }
         if let copy = copies.first {
             let reason = "Données partagées avec une autre copie de l'app (" + Paths.abbreviate(copy, home: home) + ")"
             leftovers = leftovers.map { var l = $0; l.protectedReason = l.protectedReason ?? reason; return l }
@@ -345,7 +400,7 @@ enum AppUninstaller {
         if removeApp {
             let item = bundleItem(for: app)
             var appOutcome = Cleaner.clean([item], home: home, runningBundleIDs: runningBundleIDs,
-                                           trash: trash, allowedAppBundles: [app.path])
+                                           trash: trash, allowedAppBundles: [app.path], ignored: [])
             // Refus du système de fichiers (dossier de root) : on retente en administrateur.
             // Décidé d'après l'erreur du système, pas d'après le texte du motif (le nom de l'app peut contenir « Permission »).
             // L'identité relevée à la lecture de la liste est revérifiée après la saisie du mot de passe.
@@ -369,7 +424,7 @@ enum AppUninstaller {
             }
         }
         let rest = Cleaner.clean(leftovers.filter(\.method.isActionable), home: home,
-                                 runningBundleIDs: runningBundleIDs, trash: trash)
+                                 runningBundleIDs: runningBundleIDs, trash: trash, ignored: ignored)
         outcome.freed += rest.freed
         outcome.succeeded += rest.succeeded
         outcome.failures += rest.failures

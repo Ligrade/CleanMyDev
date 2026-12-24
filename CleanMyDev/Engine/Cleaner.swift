@@ -62,14 +62,45 @@ enum Cleaner {
         return r.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Suppression de plusieurs dossiers avec un seul mot de passe (chemins passés en arguments, jamais collés dans le script).
+    static let adminDeleteScript = [
+        "on run argv",
+        "set c to \"/bin/rm -rf\"",
+        "repeat with p in argv",
+        "set c to c & \" \" & quoted form of (contents of p)",
+        "end repeat",
+        "do shell script c with administrator privileges",
+        "end run",
+    ]
+
+    static func deleteAsAdmin(_ paths: [String]) -> String? {
+        guard !paths.isEmpty else { return nil }
+        let r = Shell.run("/usr/bin/osascript", adminDeleteScript.flatMap { ["-e", $0] } + paths, timeout: 300)
+        if !paths.contains(where: Paths.lexists) { return nil }
+        if r.timedOut { return "Délai dépassé : la suppression avec le mot de passe administrateur n'a pas abouti en 5 minutes." }
+        if r.stderr.contains("-128") { return "Suppression annulée." }
+        let message = r.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        return message.isEmpty ? "Une partie des dossiers n'a pas pu être supprimée." : message
+    }
+
     static func clean(_ items: [CleanupItem], home: String = Paths.home,
                       runningBundleIDs: [String] = RunningApps.bundleIDs(),
                       trash: Trasher = systemTrash,
                       allowedAppBundles: [String] = [],
+                      kept: [String] = [],
+                      ignored: [String] = AppSettings.ignoredFolders,
+                      shared: SharedFolder = .standard,
+                      system: SystemLibrary = .standard,
+                      adminDelete: @Sendable ([String]) -> String? = { deleteAsAdmin($0) },
                       progress: (@Sendable (String) -> Void)? = nil) -> CleanupOutcome {
         var outcome = CleanupOutcome()
         let guardrail = PathGuard(home: home, allowedAppBundles: allowedAppBundles)
+        let sharedGuardrail = PathGuard(home: home, shared: shared)
         let running = Set(runningBundleIDs.map { $0.lowercased() })
+
+        // Suppressions administrateur, réunies à la fin pour ne demander le mot de passe qu'une fois.
+        var adminItems: [(item: CleanupItem, paths: [String])] = []
+        var systemLeftovers: Set<String>?
 
         // Les worktrees d'abord : leurs artefacts disparaissent avec eux.
         let ordered = items.sorted { lhs, rhs in
@@ -85,6 +116,7 @@ enum Cleaner {
                 outcome.entries.append(entry(for: item, succeeded: false, message: reason))
             }
             if let reason = item.protectedReason { fail("Protégé : " + reason); continue }
+            if let reason = KeepStore.reason(for: item.allPaths, kept: kept, ignored: ignored) { fail("Protégé : " + reason); continue }
             // Le chemin a été remplacé depuis l'analyse (autre dossier au même endroit) : on n'y touche pas.
             if let changed = changedSinceScan(item) {
                 fail(changedMessage(changed))
@@ -108,7 +140,8 @@ enum Cleaner {
                 let paths = item.allPaths
                 guard !paths.isEmpty else { fail("Chemin manquant."); continue }
                 if let refused = paths.lazy.compactMap({ p -> String? in
-                    if case let .refused(reason) = guardrail.check(p) { return reason } else { return nil }
+                    let verdict = (item.ruleID == OrphanScanner.sharedRuleID ? sharedGuardrail : guardrail).check(p)
+                    if case let .refused(reason) = verdict { return reason } else { return nil }
                 }).first {
                     fail("Refusé : " + refused)
                     continue
@@ -128,7 +161,7 @@ enum Cleaner {
                         let resulting = try trash(URL(fileURLWithPath: path))
                         var e = entry(for: item, succeeded: true, message: nil)
                         e.originalPath = path
-                        e.trashedPath = resulting?.path
+                        e.setTrashed(resulting?.path)
                         if resulting == nil { e.method = "Suppression définitive" }
                         if paths.count > 1 {
                             e.title = item.title + " · " + (path as NSString).lastPathComponent
@@ -169,6 +202,11 @@ enum Cleaner {
                     fail("Protégé : " + reason)
                     continue
                 }
+                // Bases locales et autres données ignorées : seulement si l'analyse les a signalées à l'utilisateur.
+                if let note = ProjectScanner.worktreeDataNote(path, repository: repository), !item.detail.contains(note) {
+                    fail("Non signalé à l'analyse. " + note + ". Relancez l'analyse.")
+                    continue
+                }
                 // Sans --force : git refuse lui-même un worktree modifié ou verrouillé.
                 let r = GitInspector.run(["worktree", "remove", path], in: repository, filters: true, filterSources: [path], timeout: 120)
                 if r.succeeded {
@@ -180,6 +218,20 @@ enum Cleaner {
                     fail(r.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
                 }
 
+            case .adminDelete:
+                let paths = item.allPaths.filter(Paths.lexists)
+                // Droits root : rien d'autre que les dossiers mis de côté par macOS, et les restes de /Library que
+                // la recherche, refaite maintenant, trouve encore (une app a pu être installée depuis l'analyse).
+                if !paths.allSatisfy(shared.isRelocated) {
+                    let found = systemLeftovers ?? Set(system.leftovers().flatMap(\.allPaths))
+                    systemLeftovers = found
+                    guard paths.allSatisfy(found.contains) else {
+                        fail("Refusé : ce n'est plus un reste d'app reconnu. Relancez l'analyse.")
+                        continue
+                    }
+                }
+                adminItems.append((item, paths))
+
             case let .command(executable, arguments):
                 let r = Shell.run(executable, arguments, timeout: 300)
                 if r.succeeded {
@@ -189,6 +241,20 @@ enum Cleaner {
                 } else {
                     let message = (r.stderr.isEmpty ? r.stdout : r.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
                     fail(message.isEmpty ? "La commande a échoué (code \(r.status))." : message)
+                }
+            }
+        }
+        if !adminItems.isEmpty {
+            let reason = adminDelete(adminItems.flatMap(\.paths))
+            for (item, paths) in adminItems {
+                if paths.contains(where: Paths.lexists) {
+                    let message = reason ?? "Une partie des fichiers n'a pas pu être supprimée."
+                    outcome.failures.append((item, message))
+                    outcome.entries.append(entry(for: item, succeeded: false, message: message))
+                } else {
+                    if !paths.isEmpty { outcome.freed += item.size }
+                    outcome.succeeded.append(item)
+                    outcome.entries.append(entry(for: item, succeeded: true, message: "Supprimé avec le mot de passe administrateur."))
                 }
             }
         }
@@ -233,11 +299,23 @@ enum Cleaner {
         return ns.localizedDescription
     }
 
+    /// L'élément rangé à `path` est-il bien celui de l'entrée ? Une fois la Corbeille vidée, un autre peut porter son nom.
+    /// Entrée d'avant l'identité : on compare la date d'arrivée dans la Corbeille à celle du nettoyage.
+    static func isStillTrashed(_ entry: HistoryEntry, at path: String) -> Bool {
+        if let expected = entry.trashedIdentity { return FileIdentity.of(path) == expected }
+        let values = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.addedToDirectoryDateKey])
+        guard let added = values?.addedToDirectoryDate else { return false }
+        return abs(added.timeIntervalSince(entry.date)) < 120
+    }
+
     /// Remet un élément de la Corbeille à son emplacement d'origine.
     static func restore(_ entry: HistoryEntry) -> String? {
         guard let trashed = entry.trashedPath, let original = entry.originalPath else { return "Rien à restaurer." }
         guard Paths.lexists(trashed) else { return "L'élément n'est plus dans la Corbeille." }
         guard !Paths.lexists(original) else { return "Un élément existe déjà à l'emplacement d'origine." }
+        guard isStillTrashed(entry, at: trashed) else {
+            return "La Corbeille contient maintenant un autre élément du même nom, ou celui-ci n'est plus vérifiable. Rien n'a été déplacé : vérifiez dans la Corbeille."
+        }
         do {
             try FileManager.default.createDirectory(atPath: (original as NSString).deletingLastPathComponent,
                                                     withIntermediateDirectories: true)

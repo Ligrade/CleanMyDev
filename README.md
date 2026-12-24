@@ -9,7 +9,7 @@
   Caches, dépendances, worktrees, données des outils d'IA : récupérez de l'espace sans casser un projet.
 </p>
 
-<p align="center">macOS 26+ · SwiftUI · version 0.3.2 · by Ligrade</p>
+<p align="center">macOS 26+ · SwiftUI · version 0.4 · by Ligrade</p>
 
 ---
 
@@ -18,13 +18,14 @@
 - Repère ce qui encombre un Mac de développeur : `node_modules`, DerivedData, simulateurs, caches npm, pip, Cargo, Homebrew…
 - Regroupe projets, worktrees et copies, en lisant l'état git de chacun.
 - Reconnaît les données de Claude Code, Cursor, VS Code et des modèles locaux.
-- Retrouve les restes d'apps désinstallées et les gros fichiers oubliés.
+- Retrouve les restes d'apps désinstallées, y compris dans la Bibliothèque du Mac (`/Library`), les « Relocated Items » laissés par macOS dans le dossier Partagé et les gros fichiers oubliés.
 - Désinstalle une app avec tout ce qu'elle laisse derrière elle.
 - Analyse aussi les SSD externes, si vous les activez dans les Réglages.
 
 ## Les garde-fous
 
 - Les fichiers partent à la **Corbeille** et se restaurent depuis l'Historique.
+- **Définitif, sans Corbeille** : désinstaller une app, et tout ce qui passe par une commande officielle (worktrees git, simulateurs, paquets Homebrew, caches Go et pnpm). L'app le dit avant de confirmer.
 - Chaque élément a un niveau de risque : **Sans risque**, **À vérifier** ou **Risqué**.
 - **Aucun réseau** : rien ne quitte votre Mac.
 
@@ -47,7 +48,7 @@ Avec Xcode 26 :
 
 ```bash
 brew install xcodegen
-xcodegen generate && xcodebuild -project CleanMyDev.xcodeproj -scheme CleanMyDev -derivedDataPath build.noindex build
+xcodegen generate && xcodebuild -project CleanMyDev.xcodeproj -scheme CleanMyDev -configuration Release -derivedDataPath build.noindex build
 ```
 
 </details>
@@ -59,7 +60,7 @@ xcodegen generate && xcodebuild -project CleanMyDev.xcodeproj -scheme CleanMyDev
 /Applications/CleanMyDev.app/Contents/MacOS/CleanMyDev --scan-report ~/Desktop/rapport-cleanmydev
 ```
 
-Lance une analyse en **lecture seule** (rien n'est nettoyé), écrit `rapport.txt`, `rapport.json` et des captures de l'interface, puis quitte. `rapport.json` suit un schéma versionné (`schemaVersion`, actuellement 1) : `totals`, puis `categories[]`, chacune avec ses `items[]` (`path` en `~/…`, `sizeBytes`, `risk` : `safe` · `review` · `dangerous`, `protectionReason`, `method`, `restorable`). Seulement des chemins, des tailles et des motifs, jamais le contenu d'un fichier.
+Lance une analyse en **lecture seule** (rien n'est nettoyé), écrit `rapport.txt`, `rapport.json` et des captures de l'interface, puis quitte. `rapport.json` suit un schéma versionné (`schemaVersion`, actuellement 2 : les totaux ne comptent plus deux fois un dossier contenu dans un autre, ni les éléments protégés) : `totals`, puis `categories[]`, chacune avec ses `items[]` (`path` en `~/…`, `sizeBytes`, `risk` : `safe` · `review` · `dangerous`, `protectionReason`, `method`, `restorable`). Seulement des chemins, des tailles et des motifs, jamais le contenu d'un fichier.
 
 </details>
 

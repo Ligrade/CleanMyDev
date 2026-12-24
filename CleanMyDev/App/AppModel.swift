@@ -142,28 +142,28 @@ final class AppModel {
 
     func groups(in category: CleanupCategory) -> [(name: String, items: [CleanupItem], total: Int64)] {
         let grouped = Dictionary(grouping: items(in: category), by: \.group)
-        return grouped.map { name, list in (name, list.sorted { $0.size > $1.size }, list.reduce(0) { $0 + $1.size }) }
+        return grouped.map { name, list in (name, list.sorted { $0.size > $1.size }, list.distinctSize) }
             .sorted { $0.total > $1.total }
     }
 
     func total(of category: CleanupCategory) -> Int64 {
-        items.values.filter { $0.category == category && $0.method.isActionable }.reduce(0) { $0 + $1.size }
+        items.values.filter { $0.category == category }.reclaimableSize
     }
 
     func safeTotal(of category: CleanupCategory) -> Int64 {
-        items.values.filter { $0.category == category && $0.isPreselected }.reduce(0) { $0 + $1.size }
+        items.values.filter { $0.category == category && $0.isPreselected }.distinctSize
     }
 
     /// Espace récupérable, hors gros fichiers personnels (films, archives…) : ceux-là sont un choix, pas du superflu.
-    var grandTotal: Int64 { CleanupCategory.allCases.filter { $0 != .largeFiles }.reduce(0) { $0 + total(of: $1) } }
-    var safeGrandTotal: Int64 { items.values.filter(\.isPreselected).reduce(0) { $0 + $1.size } }
+    var grandTotal: Int64 { items.values.filter { $0.category != .largeFiles }.reclaimableSize }
+    var safeGrandTotal: Int64 { items.values.filter(\.isPreselected).distinctSize }
 
     func selectedItems(in category: CleanupCategory? = nil) -> [CleanupItem] {
         selection.compactMap { items[$0] }.filter { category == nil || $0.category == category }
     }
 
     func selectedTotal(in category: CleanupCategory? = nil) -> Int64 {
-        selectedItems(in: category).reduce(0) { $0 + $1.size }
+        selectedItems(in: category).distinctSize
     }
 
     func item(_ id: String) -> CleanupItem? { items[id] }
@@ -199,6 +199,7 @@ final class AppModel {
             items[item.id] = nil
             keptItems[item.id] = item
             selection.remove(item.id)
+            refreshKeptProtection()
             pruneFamilies(removedRoots: [])
         }
         persistScan()
@@ -214,9 +215,19 @@ final class AppModel {
                 keptItems[id] = nil
                 items[id] = item
             }
+            refreshKeptProtection()
             pruneFamilies(removedRoots: [])
         }
         persistScan()
+    }
+
+    /// Un élément qui contient un élément gardé ou un dossier ignoré ne peut pas partir : il l'emporterait avec lui.
+    private func refreshKeptProtection() {
+        for item in KeepStore.protecting(Array(items.values), kept: keptPaths, ignored: AppSettings.ignoredFolders)
+            where item.protectedReason != items[item.id]?.protectedReason {
+            items[item.id] = item
+            if !item.isSelectable { selection.remove(item.id) }
+        }
     }
 
     func unkeep(_ item: CleanupItem) { unkeep(key: KeepStore.key(for: item)) }
@@ -228,6 +239,7 @@ final class AppModel {
         withAnimation {
             for (id, item) in keptItems { items[id] = item }
             keptItems = [:]
+            refreshKeptProtection()
             pruneFamilies(removedRoots: [])
         }
         persistScan()
@@ -286,12 +298,12 @@ final class AppModel {
     /// Espace récupérable sur un disque donné (nil = disque du Mac).
     func reclaimable(onVolume root: String?) -> Int64 {
         items.values.filter { item in
-            guard item.method.isActionable, item.category != .largeFiles else { return false }
+            guard item.category != .largeFiles else { return false }
             // Sans chemin (simulateurs, runtimes…), l'élément est sur le Mac.
             guard let path = item.path else { return root == nil }
             if let root { return path.hasPrefix(root + "/") }
             return !path.hasPrefix("/Volumes/")
-        }.reduce(0) { $0 + $1.size }
+        }.reclaimableSize
     }
 
     // MARK: Sélection
@@ -477,8 +489,10 @@ final class AppModel {
         progressText = ""
         phase = .finished(Date())
         dedupeNestedPaths()
-        // Une analyse interrompue reste incomplète : on garde la précédente sur le disque.
-        if !scanCancelled { persistScan() }
+        refreshKeptProtection()
+        // Le total de chaque projet, sans ce qui est gardé ou protégé.
+        pruneFamilies(removedRoots: [])
+        persistScan()
     }
 
     // MARK: Dernière analyse
@@ -486,20 +500,25 @@ final class AppModel {
     /// Reprend l'analyse du lancement précédent, sans ce qui a disparu du disque depuis.
     private func restoreLastScan() {
         guard ScanReport.outputDirectory == nil, let snapshot = ScanStore.load() else { return }
-        let split = KeepStore.partition(ScanStore.stillPresent(snapshot.items), kept: keptKeys)
+        // L'analyse enregistrée peut dater d'avant un changement de réglage : ce qui est ignoré ou sur un disque exclu n'en revient pas.
+        let excluded = Volumes.mounted().filter { !$0.isEnabled }
+        let outside = AppSettings.ignoredFolders + excluded.map(\.path)
+        let split = KeepStore.partition(ScanStore.stillPresent(snapshot.items, outside: outside), kept: keptKeys)
         let present = split.shown
         items = Dictionary(present.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         keptItems = Dictionary(split.kept.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         selection = Preferences.shared.preselectsSafe && !preselectionDisabled ? Set(present.filter(\.isPreselected).map(\.id)) : []
         families = snapshot.families
-        scannedVolumeKeys = Set(snapshot.volumeKeys)
-        pruneFamilies(removedRoots: snapshot.families.flatMap(\.environments).map(\.path).filter { !Paths.lexists($0) })
+        scannedVolumeKeys = Set(snapshot.volumeKeys).subtracting(excluded.map(\.key))
+        pruneFamilies(removedRoots: snapshot.families.flatMap(\.environments).map(\.path).filter { !Paths.lexists($0) || AppSettings.isIgnored([$0], in: outside) })
+        refreshKeptProtection()
         phase = .finished(snapshot.date)
         isRestoredScan = true
     }
 
     private func persistScan() {
-        guard case let .finished(date) = phase, ScanReport.outputDirectory == nil else { return }
+        // Une analyse interrompue reste incomplète, même après un tri ou un nettoyage : la précédente reste sur le disque.
+        guard case let .finished(date) = phase, !scanCancelled, ScanReport.outputDirectory == nil else { return }
         // Les éléments gardés sont enregistrés aussi : « Ne plus garder » doit pouvoir les ramener après un relancement.
         let snapshot = ScanSnapshot(date: date, items: Array(items.values) + Array(keptItems.values), families: families,
                                     volumeKeys: Array(scannedVolumeKeys))
@@ -592,6 +611,7 @@ final class AppModel {
         guard !plan.isEmpty, !isCleaning, keptStoreProblem == nil else { return }
         showingCart = false
         isCleaning = true
+        let kept = keptPaths
         let report: @Sendable (String) -> Void = { [weak self] text in
             Task { @MainActor in self?.progressText = text }
         }
@@ -599,14 +619,14 @@ final class AppModel {
             var outcome = CleanupOutcome()
             for job in plan.jobs {
                 report("Désinstallation de \(job.app.name)…")
-                let result = AppUninstaller.uninstall(job.app, leftovers: job.leftovers, removeApp: job.removeApp)
+                let result = AppUninstaller.uninstall(job.app, leftovers: job.leftovers, removeApp: job.removeApp, kept: kept)
                 outcome.freed += result.freed
                 outcome.succeeded += result.succeeded
                 outcome.failures += result.failures
                 outcome.entries += result.entries
             }
             if !plan.items.isEmpty {
-                let result = Cleaner.clean(plan.items, progress: report)
+                let result = Cleaner.clean(plan.items, kept: kept, progress: report)
                 outcome.freed += result.freed
                 outcome.succeeded += result.succeeded
                 outcome.failures += result.failures
@@ -621,8 +641,9 @@ final class AppModel {
         guard job.itemCount > 0, !isCleaning, keptStoreProblem == nil else { return }
         isCleaning = true
         progressText = "Suppression de \(job.app.name)…"
+        let kept = keptPaths
         Task.detached(priority: .userInitiated) { [weak self] in
-            let outcome = AppUninstaller.uninstall(job.app, leftovers: job.leftovers, removeApp: job.removeApp)
+            let outcome = AppUninstaller.uninstall(job.app, leftovers: job.leftovers, removeApp: job.removeApp, kept: kept)
             await self?.finishClean(outcome, jobs: [job])
         }
     }
@@ -652,8 +673,15 @@ final class AppModel {
                 selection.remove(id)
             }
         }
+        // Un worktree dont le node_modules vient de partir est plus léger : son ancienne taille gonflerait les totaux.
+        for item in Array(items.values).subtracting(removed: outcome.succeeded) where item.size != items[item.id]?.size { items[item.id] = item }
         pruneFamilies(removedRoots: removedRoots)
         persistScan()
+        // Analyse interrompue : la précédente, toujours sur le disque, oublie au moins ce qui vient de partir.
+        if scanCancelled, ScanReport.outputDirectory == nil {
+            let removed = Set(outcome.succeeded.map(\.id))
+            Task.detached(priority: .utility) { ScanStore.forget(removed) }
+        }
 
         history.insert(contentsOf: outcome.entries.reversed(), at: 0)
         HistoryStore.save(history)
@@ -938,19 +966,20 @@ final class AppModel {
         }
     }
 
-    /// Recalcule les projets après la disparition d'éléments ou d'environnements.
-    /// Un dossier vient d'être ignoré : ce qu'il contient quitte tout de suite les listes et le bac.
+    /// La liste des dossiers ignorés a changé : ce qu'ils contiennent quitte tout de suite les listes et le bac,
+    /// et ce qui contient l'un d'eux est protégé (ou libéré s'il n'est plus ignoré).
     func dropIgnoredItems() {
         let ignored = AppSettings.ignoredFolders
         let gone = items.values.filter { AppSettings.isIgnored($0.allPaths, in: ignored) }.map(\.id)
         let goneEnvs = families.flatMap(\.environments).map(\.path).filter { AppSettings.isIgnored([$0], in: ignored) }
         localAlbums.removeAll { AppSettings.isIgnored($0.item.allPaths, in: ignored) }
-        guard !gone.isEmpty || !goneEnvs.isEmpty else { return }
         for id in gone { items[id] = nil; selection.remove(id) }
+        refreshKeptProtection()
         pruneFamilies(removedRoots: goneEnvs)
         persistScan()
     }
 
+    /// Recalcule les projets après la disparition d'éléments ou d'environnements.
     private func pruneFamilies(removedRoots: [String]) {
         families = families.map { family in
             var f = family
@@ -958,7 +987,7 @@ final class AppModel {
                 var e = env
                 // Un élément gardé reste rattaché à son projet, pour revenir s'il n'est plus gardé.
                 e.itemIDs = e.itemIDs.filter { items[$0] != nil || keptItems[$0] != nil }
-                e.artifactsSize = e.itemIDs.compactMap { items[$0] }.filter { $0.ruleID.hasPrefix("artifact-") }.reduce(0) { $0 + $1.size }
+                e.artifactsSize = e.itemIDs.compactMap { items[$0] }.filter { $0.ruleID.hasPrefix("artifact-") }.reclaimableSize
                 return e
             }.filter { !removedRoots.contains($0.path) }
             return f

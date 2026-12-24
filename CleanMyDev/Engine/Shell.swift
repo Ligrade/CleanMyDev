@@ -49,20 +49,27 @@ enum Shell {
         errBox.attach(errPipe.fileHandleForReading)
 
         let deadline = Date().addingTimeInterval(timeout)
-        while process.isRunning && Date() < deadline {
-            usleep(10_000)
+        func waitForExit(until limit: Date) {
+            while process.isRunning && Date() < limit { usleep(10_000) }
         }
+        waitForExit(until: deadline)
         let timedOut = process.isRunning
         if timedOut {
+            // Arrêt demandé, puis forcé : un programme qui ignore la demande bloquerait l'app sans fin.
             process.terminate()
-            process.waitUntilExit()
+            waitForExit(until: Date().addingTimeInterval(2))
+            if process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+                waitForExit(until: Date().addingTimeInterval(1))
+            }
         }
         // Laisse un court instant aux dernières données, sans attendre indéfiniment la fin du flux.
-        outBox.waitForEOF(timeout: 1.5)
-        errBox.waitForEOF(timeout: 0.5)
+        outBox.waitForEOF(timeout: timedOut ? 0.2 : 1.5)
+        errBox.waitForEOF(timeout: timedOut ? 0.2 : 0.5)
 
         return Output(
-            status: process.terminationStatus,
+            // Lire le code de sortie d'un programme encore en vie (bloqué sur un disque) ferait planter l'app.
+            status: process.isRunning ? -1 : process.terminationStatus,
             stdout: String(decoding: outBox.take(), as: UTF8.self),
             stderr: String(decoding: errBox.take(), as: UTF8.self),
             timedOut: timedOut

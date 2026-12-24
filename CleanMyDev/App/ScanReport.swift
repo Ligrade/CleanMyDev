@@ -164,7 +164,7 @@ enum ScanReport {
 /// Les chemins du dossier personnel commencent par « ~ ». Les catégories suivent l'ordre de l'app,
 /// les éléments vont du plus lourd au plus léger (puis par identifiant), les clés sont triées.
 enum ScanReportJSON {
-    static let schemaVersion = 1
+    static let schemaVersion = 2
 
     struct Report: Codable, Equatable {
         var schemaVersion: Int
@@ -208,7 +208,7 @@ enum ScanReportJSON {
         /// Motif de protection : l'élément ne peut pas être nettoyé tant qu'il est là.
         var protectionReason: String?
         var selectable: Bool
-        /// `trash`, `gitWorktreeRemove`, `command` ou `displayOnly`.
+        /// `trash`, `gitWorktreeRemove`, `command`, `adminDelete` ou `displayOnly`.
         var method: String
         var methodLabel: String
         /// Remis en place possible depuis l'Historique (Corbeille).
@@ -246,7 +246,7 @@ enum ScanReportJSON {
                 .sorted { $0.size != $1.size ? $0.size > $1.size : $0.id < $1.id }
             return Category(
                 id: category.rawValue, title: category.title,
-                totalBytes: list.filter(\.method.isActionable).reduce(0) { $0 + $1.size }, itemCount: list.count,
+                totalBytes: list.reclaimableSize, itemCount: list.count,
                 items: list.map { item in
                     Item(id: abbreviatedText(item.id), title: abbreviatedText(item.title), detail: abbreviatedText(item.detail),
                          group: abbreviatedText(item.group),
@@ -258,8 +258,8 @@ enum ScanReportJSON {
                 })
         }
         let totals = Totals(
-            reclaimableBytes: categories.filter { $0.id != CleanupCategory.largeFiles.rawValue }.reduce(0) { $0 + $1.totalBytes },
-            safeBytes: items.filter(\.isPreselected).reduce(0) { $0 + $1.size },
+            reclaimableBytes: items.filter { $0.category != .largeFiles }.reclaimableSize,
+            safeBytes: items.filter(\.isPreselected).distinctSize,
             itemCount: items.count)
         return Report(schemaVersion: schemaVersion, app: "CleanMyDev", appVersion: appVersion, generatedAt: generatedAt,
                       readOnly: true, fullDiskAccess: fullDiskAccess, totals: totals, categories: categories)
@@ -270,6 +270,7 @@ enum ScanReportJSON {
         case .trash: "trash"
         case .gitWorktreeRemove: "gitWorktreeRemove"
         case .command: "command"
+        case .adminDelete: "adminDelete"
         case .displayOnly: "displayOnly"
         }
     }
